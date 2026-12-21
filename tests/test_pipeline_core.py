@@ -508,6 +508,36 @@ class PipelineCoreTests(unittest.TestCase):
         self.assertEqual(late_face.snapshot.total_count, 1)
         self.assertEqual(late_face.snapshot.occupied_areas, ("living_room",))
 
+    def test_exiting_room_does_not_blip_into_empty_radar_room_on_stale_ble(self) -> None:
+        # David is in living_room (radar ON); Bermuda blips to empty kitchen, then living_room radar clears.
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="living_room", person="david", now=100.0),
+                _sig("radar:living", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="living_room", count=1, now=100.0),
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="kitchen", count=0, now=100.0),
+            ],
+            100.0,
+        )
+        self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="kitchen", person="david", now=103.0)],
+            103.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "living_room")
+
+        # Living room radar clears while BLE is still on the stale empty-kitchen blip -> stays living_room!
+        exited = self.engine.ingest_and_evaluate(
+            [_sig("radar:living", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="living_room", count=0, now=106.0)],
+            106.0,
+        )
+        self.assertEqual(exited.snapshot.people["david"].state, "living_room")
+
+        # Moving to unmonitored hallway switches immediately with zero delay.
+        hall = self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="hallway", person="david", now=107.0)],
+            107.0,
+        )
+        self.assertEqual(hall.snapshot.people["david"].state, "hallway")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,9 @@
 # Historial de cambios
 
+## 1.1.3 — Protección contra micro-saltos BLE hacia habitaciones con radar vacío
+
+- **Guardia de transición hacia cuartos con radar vacío en `IdentityLocationResolver`:** si una persona sale de una habitación confirmada (p. ej. `living_room` hacia las escaleras) mientras BLE aún arrastra un blip hacia una habitación monitoreada por radar cuyo radar está confirmado vacío (`mtr_kitchen = 0`), el motor retiene la habitación actual durante `ble_unknown_debounce_s` (`12 s`) en lugar de producir un micro-salto de `1 s` hacia la habitación vacía; sigue cediendo al instante (`0 s`) si ese radar se activa o si BLE cambia a un cuarto sin radar (como `hallway`) y nunca bloquea el borrado inmediato de un `virtual_hold`.
+
 ## 1.1.2 — Marca temporal causal de detección facial (sin regresión por rostros tardíos)
 
 - **Correlación por `id` contra `frigate/events` en `FrigateFaceAdapter`:** guarda una caché acotada (`256` eventos) con `start_time`, `frame_time`, `end_time` y área resuelta por zonas. Al llegar un reconocimiento facial en `frigate/tracked_object_update` o `presence_engine/frigate_face/highres`, utiliza la **marca temporal real de detección** (no la hora tardía de reconocimiento o llegada MQTT), recupera las zonas del evento aunque el payload facial no las incluya, filtra mensajes `type != "face"` y descarta de inmediato eventos ya caducados.

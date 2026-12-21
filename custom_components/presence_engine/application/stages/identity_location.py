@@ -425,17 +425,38 @@ class IdentityLocationResolver:
         ble_area_sig: NormalizedSignal | None,
         now: float,
     ) -> None:
-        """Protect radar/camera-confirmed current room from brief uncorroborated BLE blips."""
+        """Protect confirmed room against brief uncorroborated or empty-radar BLE blips."""
         cur_area = mem.area_id
-        if cur_area is None or not self._is_physically_confirmed(cur_area, physical):
+        if cur_area is None:
             mem.ble_challenger_area = None
             mem.ble_challenger_since = None
             return
 
-        if ble_area_sig is not None and ble_area_sig.area_id and ble_area_sig.area_id != cur_area:
-            challenger = ble_area_sig.area_id
-            if mem.ble_challenger_area != challenger:
-                mem.ble_challenger_area = challenger
+        cur_phys_active = self._is_physically_confirmed(cur_area, physical)
+        ble_area = ble_area_sig.area_id if ble_area_sig is not None else None
+        cur_is_unmonitored = cur_area not in self._topology.radar_monitored_areas
+        already_rejected_challenger = (
+            ble_area is not None
+            and mem.ble_challenger_area == ble_area
+            and mem.ble_challenger_since is not None
+        )
+        ble_target_empty_radar = (
+            not mem.is_virtual_hold
+            and ble_area is not None
+            and ble_area != cur_area
+            and ble_area in self._topology.radar_monitored_areas
+            and not self._is_physically_confirmed(ble_area, physical)
+            and (cur_is_unmonitored or already_rejected_challenger)
+        )
+
+        if not cur_phys_active and not ble_target_empty_radar:
+            mem.ble_challenger_area = None
+            mem.ble_challenger_since = None
+            return
+
+        if ble_area is not None and ble_area != cur_area:
+            if mem.ble_challenger_area != ble_area:
+                mem.ble_challenger_area = ble_area
                 mem.ble_challenger_since = now
             assert mem.ble_challenger_since is not None
             if (now - mem.ble_challenger_since) >= self._policies.ble_unknown_debounce_s:
