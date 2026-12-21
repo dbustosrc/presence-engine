@@ -2,23 +2,123 @@
   "title": "Presence Engine",
   "config": {
     "step": {
-      "user": {
-        "title": "Configure Presence Engine",
-        "description": "Paste your topology and sensor sources JSON configuration. {detail}",
+      "menu": {
+        "title": "Presence Engine configuration",
+        "description": "Manage people, areas, sensors, and cameras graphically. Changes stay in draft until Review and save.",
+        "menu_options": {
+          "people": "People and personal sensors",
+          "areas": "Areas and adjacency",
+          "sources": "Area sensors and sources",
+          "cameras": "Frigate cameras",
+          "advanced": "Import / Export JSON (advanced)",
+          "save": "Review and save"
+        }
+      },
+      "people": {
+        "title": "People",
+        "description": "Select a person to edit or add a new one.",
+        "data": {
+          "item": "Person"
+        }
+      },
+      "person_edit": {
+        "title": "Person and sensors",
+        "description": "Assign any combination of sensors available for this person (all optional). {detail}",
+        "data": {
+          "person_id": "Person ID (e.g. david_bustos)",
+          "person_entity": "Home Assistant person entity",
+          "bermuda_entity": "Bermuda BLE area sensor",
+          "wifi_entity": "Wi-Fi device tracker",
+          "gps_entities": "GPS device trackers",
+          "gps_ttl_seconds": "GPS freshness timeout",
+          "face_names": "Frigate face recognition names",
+          "remove": "Remove this person and their linked sources"
+        }
+      },
+      "areas": {
+        "title": "Physical areas",
+        "data": {
+          "item": "Area"
+        }
+      },
+      "area_edit": {
+        "title": "Physical area",
+        "description": "Define floor and physically adjacent areas for smooth room handoff. {detail}",
+        "data": {
+          "area_id": "Area ID",
+          "ha_area": "Home Assistant area (optional shortcut)",
+          "floor_id": "Floor",
+          "adjacent_areas": "Adjacent areas",
+          "remove": "Remove this area (blocked if referenced)"
+        }
+      },
+      "cameras": {
+        "title": "Frigate cameras",
+        "data": {
+          "item": "Camera"
+        }
+      },
+      "camera_edit": {
+        "title": "Camera geometry",
+        "description": "Configure fixed area, Frigate zones, or PTZ profile mapping. {detail}",
+        "data": {
+          "camera_id": "Frigate camera ID",
+          "floor_id": "Floor",
+          "fixed_area": "Fixed area (optional)",
+          "admission_mode": "Detection admission mode",
+          "zone_to_area": "Frigate zones to areas",
+          "movement_entity_id": "PTZ movement status entity (optional)",
+          "profile_entity_id": "PTZ active profile entity (optional)",
+          "profile_to_area": "PTZ profiles to areas",
+          "remove": "Remove this camera"
+        }
+      },
+      "sources": {
+        "title": "Sensors and sources",
+        "description": "Select a source to configure or add a new radar, camera, tracker, or health sensor.",
+        "data": {
+          "item": "Source"
+        }
+      },
+      "source_type": {
+        "title": "New source type",
+        "data": {
+          "adapter": "Sensor adapter family"
+        }
+      },
+      "source_edit": {
+        "title": "Configure source",
+        "description": "Adapter: {adapter}. Disable a source to stop listening without deleting it. {detail}",
+        "data": {
+          "source_id": "Source ID",
+          "enabled": "Enabled",
+          "entity_ids": "Input entities",
+          "topics": "MQTT topics",
+          "area": "Physical area",
+          "identity": "Linked person",
+          "zone_areas": "Multizone radar entities to areas",
+          "recognition_threshold": "Face recognition threshold",
+          "healthy_states": "Healthy states",
+          "unhealthy_states": "Unhealthy states",
+          "expires_after_seconds": "Signal expiration (seconds)",
+          "remove": "Remove this source"
+        }
+      },
+      "advanced": {
+        "title": "Import / Export JSON (advanced)",
+        "description": "Optional raw JSON view for backup or bulk editing. Importing updates the draft only. {detail}",
         "data": {
           "configuration": "Configuration JSON"
         }
       },
-      "reconfigure": {
-        "title": "Reconfigure Presence Engine",
-        "description": "Edit or import topology and sensor sources JSON. Reloads only if changed. {detail}",
-        "data": {
-          "configuration": "Configuration JSON"
-        }
+      "save": {
+        "title": "Review and save",
+        "description": "Ready to save {people} people, {areas} areas, {cameras} cameras, and {sources} sources. {detail}",
+        "data": {}
       }
     },
     "error": {
-      "invalid_configuration": "The configuration JSON is invalid."
+      "invalid_configuration": "The configuration is invalid."
     },
     "abort": {
       "single_instance_allowed": "Only one Presence Engine instance is supported.",
@@ -31,7 +131,19 @@
         "title": "Presence Engine runtime options",
         "data": {
           "comparison_mode": "Enable diagnostic snapshot sensor by default",
-          "save_delay_seconds": "State persistence debounce (seconds)"
+          "save_delay_seconds": "State persistence debounce"
+        },
+        "sections": {
+          "timings": {
+            "name": "Engine timing policies",
+            "data": {
+              "ble_unknown_debounce_s": "BLE unknown dropout debounce",
+              "away_grace_ttl_s": "Away grace period after departure",
+              "virtual_hold_ttl_s": "Virtual room hold duration",
+              "face_hold_s": "Face recognition hold duration",
+              "source_health_debounce_s": "Infrastructure health dropout debounce"
+            }
+          }
         }
       }
     }
@@ -68,6 +180,27 @@
             }
           }
         }
+      }
+    }
+  },
+  "selector": {
+    "choices": {
+      "options": {
+        "__add__": "Add new",
+        "__back__": "Back to menu",
+        "any_detection": "Any detection",
+        "mapped_current_zone": "Mapped zones only",
+        "binary_presence": "Binary radar / presence sensor",
+        "count": "People count sensor",
+        "mtr_count": "Multizone radar (MTR)",
+        "bermuda_area": "Bermuda BLE area",
+        "bermuda_signal": "Bermuda BLE receiver distance",
+        "wifi_tracker": "Wi-Fi tracker / AP",
+        "gps_tracker": "GPS tracker",
+        "person_home": "Home Assistant person",
+        "frigate_events": "Frigate object events (MQTT)",
+        "frigate_face": "Frigate face recognition (MQTT)",
+        "source_health": "Infrastructure health sensor"
       }
     }
   }

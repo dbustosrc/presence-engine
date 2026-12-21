@@ -14,8 +14,13 @@ from ..adapters.config_loader import (
 from ..adapters.presenter import SnapshotPresenter
 from ..application.engine import EvaluationResult, PresenceEngineUseCase
 from ..const import (
+    CONF_AWAY_GRACE,
+    CONF_BLE_DEBOUNCE,
     CONF_CONFIGURATION,
+    CONF_FACE_HOLD,
+    CONF_HEALTH_DEBOUNCE,
     CONF_SAVE_DELAY,
+    CONF_VIRTUAL_HOLD,
     DEFAULT_SAVE_DELAY,
     EVENT_RESULT,
     STORAGE_KEY_PREFIX,
@@ -44,7 +49,7 @@ class HaPresenceRuntime:
     ) -> None:
         self._hass = hass
         self._entry = entry
-        self._policies = policies or EnginePolicies()
+        self._policies = policies or _policies_from_options(entry.options or {})
         self._logger: LoggerPort = logger or StructuredJsonLogger()
         raw_cfg = (entry.data or {}).get(CONF_CONFIGURATION) or {}
         self._config: LoadedConfiguration = load_configuration(raw_cfg)
@@ -329,3 +334,18 @@ class HaPresenceRuntime:
             target.remove(item)
         except ValueError:
             pass
+
+
+def _policies_from_options(options: dict[str, Any]) -> EnginePolicies:
+    """Build EnginePolicies overriding defaults with user-configured runtime options."""
+    defaults = EnginePolicies()
+    timings = options.get("timings") if isinstance(options.get("timings"), dict) else options
+    return EnginePolicies(
+        ble_unknown_debounce_s=float(timings.get(CONF_BLE_DEBOUNCE, defaults.ble_unknown_debounce_s)),
+        away_grace_ttl_s=float(timings.get(CONF_AWAY_GRACE, defaults.away_grace_ttl_s)),
+        virtual_hold_ttl_s=float(timings.get(CONF_VIRTUAL_HOLD, defaults.virtual_hold_ttl_s)),
+        face_hold_s=float(timings.get(CONF_FACE_HOLD, defaults.face_hold_s)),
+        source_health_debounce_s=float(
+            timings.get(CONF_HEALTH_DEBOUNCE, defaults.source_health_debounce_s)
+        ),
+    )

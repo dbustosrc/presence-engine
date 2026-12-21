@@ -1,5 +1,11 @@
 # Historial de cambios
 
+## 1.1.0 — Configuración gráfica paso a paso y opciones de tiempos del motor
+
+- **Formularios gráficos nativos en Config Flow / Reconfigurar:** menú interactivo bilingüe (EN/ES) con selectores nativos de Home Assistant para gestionar **Personas y sus sensores** (`person.*`, Bermuda, Wi-Fi, GPS con TTL y nombres de rostro Frigate desde una sola pantalla), **Áreas y adyacencia**, **Sensores de área y fuentes** (incluyendo radares multizona MTR) y **Cámaras Frigate** (zonas y PTZ), manteniendo **Importar / Exportar JSON** como opción alternativa avanzada.
+- **Tiempos del motor configurables desde Opciones:** expuestos en sección colapsable los parámetros de `EnginePolicies` (`ble_unknown_debounce_s`, `away_grace_ttl_s`, `virtual_hold_ttl_s`, `face_hold_s`, `source_health_debounce_s`) con recarga automática sin reiniciar Home Assistant.
+- **Separación modular (`infrastructure/config_draft.py`):** toda la mutación y validación del borrador queda aislada en `ConfigDraft`, con cobertura unitaria independiente y pruebas nativas de serialización de todos los formularios en Docker HA `2026.10`.
+
 ## 1.0.1 — Salida causal sin eco GPS, retención corporal con teléfono apagado y debounce de salud
 
 - **Frescura GPS y eliminación de "eco congelado" en `person.*`:** `GpsTrackerAdapter` respeta `expires_after_seconds` y `timestamp_attribute`; si `person.*` replica un GPS configurado que ya caducó o es anterior a la salida local (Wi-Fi/BLE inactivos y último cuarto con radar confirmado vacío), no retiene falsamente el estado `home`.

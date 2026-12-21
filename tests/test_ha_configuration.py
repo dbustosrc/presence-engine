@@ -56,18 +56,51 @@ class NativeHomeAssistantTests(unittest.IsolatedAsyncioTestCase):
     """Validate v1.0 config flow schemas, per-entity change suppression, and diagnostics."""
 
     async def test_config_and_options_flow_schemas_serialize_cleanly(self) -> None:
+        from presence_engine.infrastructure.config_draft import SUPPORTED_ADAPTERS
+
         flow = PresenceEngineConfigFlow()
         flow.hass = SimpleNamespace(config_entries=SimpleNamespace(async_entries=lambda *a: []))
+        flow._area_choices = lambda: [{"value": "office", "label": "Office"}]
+        flow._floor_choices = lambda: [{"value": "second_floor", "label": "Second Floor"}]
 
-        step = await flow.async_step_user()
-        self.assertEqual(step["type"], "form")
-        self.assertTrue(convert(step["data_schema"], custom_serializer=custom_serializer))
+        # Initial step shows graphical menu
+        menu = await flow.async_step_user()
+        self.assertEqual(menu["type"], "menu")
+        self.assertIn("people", menu["menu_options"])
+        self.assertIn("advanced", menu["menu_options"])
 
-        # Invalid JSON yields invalid_configuration error
-        bad = await flow.async_step_user({CONF_CONFIGURATION: "{not valid json"})
+        # Every graphical form step serializes cleanly with HA probatio
+        for step_name in ("people", "person_edit", "areas", "area_edit", "cameras", "camera_edit", "sources", "source_type", "advanced", "save"):
+            res = await getattr(flow, f"async_step_{step_name}")()
+            if "data_schema" in res:
+                convert(res["data_schema"], custom_serializer=custom_serializer)
+
+        for adapter in SUPPORTED_ADAPTERS:
+            flow._selected_id = ""
+            flow._selected_adapter = adapter
+            res = await flow.async_step_source_edit()
+            convert(res["data_schema"], custom_serializer=custom_serializer)
+
+        # Graphical person creation works without touching JSON
+        flow._selected_id = ""
+        res = await flow.async_step_person_edit(
+            {
+                "person_id": "ana_perez",
+                "person_entity": "person.ana",
+                "bermuda_entity": "sensor.ana_area",
+                "gps_entities": ["device_tracker.ana_gps"],
+                "gps_ttl_seconds": 600,
+                "face_names": ["Ana"],
+            }
+        )
+        self.assertEqual(res["type"], "menu")
+        self.assertIn("ana_perez", flow._draft.person_ids())
+
+        # Invalid JSON in optional advanced step yields invalid_configuration error
+        bad = await flow.async_step_advanced({CONF_CONFIGURATION: "{not valid json"})
         self.assertEqual(bad["errors"][CONF_CONFIGURATION], "invalid_configuration")
 
-        # Options flow serializes cleanly and defaults comparison_mode to False
+        # Options flow serializes cleanly including collapsible timings section
         opt_entry = SimpleNamespace(options={})
         opt_flow = PresenceEngineOptionsFlow()
         opt_flow.handler = "test_entry_1"
@@ -79,6 +112,7 @@ class NativeHomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         defaults = opt_step["data_schema"]({})
         self.assertFalse(defaults[CONF_COMPARISON_MODE])
         self.assertEqual(defaults[CONF_SAVE_DELAY], 30.0)
+        self.assertIn("timings", defaults)
 
     async def test_per_entity_suppression_and_redacted_diagnostics(self) -> None:
         hass = HomeAssistant("/tmp/presence-engine-v1-test")

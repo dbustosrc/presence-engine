@@ -78,7 +78,7 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["domain"], "presence_engine")
         self.assertEqual(manifest["version"], INTEGRATION_VERSION)
-        self.assertEqual(INTEGRATION_VERSION, "1.0.1")
+        self.assertEqual(INTEGRATION_VERSION, "1.1.0")
         self.assertEqual(CONTRACT_VERSION, 2)
         self.assertFalse(DEFAULT_COMPARISON_MODE)
         self.assertNotIn("persistent_notification", manifest.get("after_dependencies", []))

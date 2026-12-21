@@ -2,23 +2,123 @@
   "title": "Presence Engine",
   "config": {
     "step": {
-      "user": {
-        "title": "Configurar Presence Engine",
-        "description": "Pega tu configuración JSON de topología y fuentes de sensores. {detail}",
+      "menu": {
+        "title": "Configuración de Presence Engine",
+        "description": "Gestiona personas, áreas, sensores y cámaras de forma gráfica. Los cambios quedan en borrador hasta Revisar y guardar.",
+        "menu_options": {
+          "people": "Personas y sus sensores",
+          "areas": "Áreas y adyacencia",
+          "sources": "Sensores de área y fuentes",
+          "cameras": "Cámaras Frigate",
+          "advanced": "Importar / Exportar JSON (avanzado)",
+          "save": "Revisar y guardar"
+        }
+      },
+      "people": {
+        "title": "Personas",
+        "description": "Selecciona una persona para editar o agrega una nueva.",
+        "data": {
+          "item": "Persona"
+        }
+      },
+      "person_edit": {
+        "title": "Persona y sensores",
+        "description": "Asigna cualquier combinación de sensores disponibles para esta persona (todos opcionales). {detail}",
+        "data": {
+          "person_id": "ID de persona (ej. david_bustos)",
+          "person_entity": "Entidad person de Home Assistant",
+          "bermuda_entity": "Sensor de área Bluetooth (Bermuda)",
+          "wifi_entity": "Tracker Wi-Fi",
+          "gps_entities": "Trackers GPS",
+          "gps_ttl_seconds": "Vigencia de frescura GPS",
+          "face_names": "Nombres de rostro en Frigate",
+          "remove": "Eliminar esta persona y sus fuentes asociadas"
+        }
+      },
+      "areas": {
+        "title": "Áreas físicas",
+        "data": {
+          "item": "Área"
+        }
+      },
+      "area_edit": {
+        "title": "Área física",
+        "description": "Define el piso y las áreas físicamente adyacentes para transiciones fluidas. {detail}",
+        "data": {
+          "area_id": "ID de área",
+          "ha_area": "Área de Home Assistant (atajo opcional)",
+          "floor_id": "Piso",
+          "adjacent_areas": "Áreas adyacentes",
+          "remove": "Eliminar esta área (bloqueado si tiene referencias)"
+        }
+      },
+      "cameras": {
+        "title": "Cámaras Frigate",
+        "data": {
+          "item": "Cámara"
+        }
+      },
+      "camera_edit": {
+        "title": "Geometría de cámara",
+        "description": "Configura área fija, zonas de Frigate o perfiles PTZ. {detail}",
+        "data": {
+          "camera_id": "ID de cámara Frigate",
+          "floor_id": "Piso",
+          "fixed_area": "Área fija (opcional)",
+          "admission_mode": "Modo de admisión de detecciones",
+          "zone_to_area": "Zonas de Frigate a áreas",
+          "movement_entity_id": "Entidad de estado de movimiento PTZ (opcional)",
+          "profile_entity_id": "Entidad de perfil activo PTZ (opcional)",
+          "profile_to_area": "Perfiles PTZ a áreas",
+          "remove": "Eliminar esta cámara"
+        }
+      },
+      "sources": {
+        "title": "Sensores y fuentes",
+        "description": "Selecciona una fuente para configurar o agrega un radar, cámara, tracker o sensor de salud.",
+        "data": {
+          "item": "Fuente"
+        }
+      },
+      "source_type": {
+        "title": "Tipo de nueva fuente",
+        "data": {
+          "adapter": "Familia de adaptador"
+        }
+      },
+      "source_edit": {
+        "title": "Configurar fuente",
+        "description": "Adaptador: {adapter}. Desactiva una fuente para dejar de escucharla sin borrarla. {detail}",
+        "data": {
+          "source_id": "ID de fuente",
+          "enabled": "Habilitada",
+          "entity_ids": "Entidades de entrada",
+          "topics": "Tópicos MQTT",
+          "area": "Área física",
+          "identity": "Persona vinculada",
+          "zone_areas": "Zonas de radar multizona a áreas",
+          "recognition_threshold": "Umbral de reconocimiento facial",
+          "healthy_states": "Estados saludables",
+          "unhealthy_states": "Estados no saludables",
+          "expires_after_seconds": "Caducidad de señal (segundos)",
+          "remove": "Eliminar esta fuente"
+        }
+      },
+      "advanced": {
+        "title": "Importar / Exportar JSON (avanzado)",
+        "description": "Vista JSON opcional para respaldos o edición masiva. Importar solo modifica el borrador. {detail}",
         "data": {
           "configuration": "JSON de configuración"
         }
       },
-      "reconfigure": {
-        "title": "Reconfigurar Presence Engine",
-        "description": "Edita o importa el JSON de topología y fuentes. Solo recarga si hay cambios. {detail}",
-        "data": {
-          "configuration": "JSON de configuración"
-        }
+      "save": {
+        "title": "Revisar y guardar",
+        "description": "Listo para guardar {people} personas, {areas} áreas, {cameras} cámaras y {sources} fuentes. {detail}",
+        "data": {}
       }
     },
     "error": {
-      "invalid_configuration": "El JSON de configuración no es válido."
+      "invalid_configuration": "La configuración no es válida."
     },
     "abort": {
       "single_instance_allowed": "Solo se admite una instancia de Presence Engine.",
@@ -31,7 +131,19 @@
         "title": "Opciones de ejecución de Presence Engine",
         "data": {
           "comparison_mode": "Habilitar por defecto el sensor diagnóstico de snapshot",
-          "save_delay_seconds": "Retraso de guardado de estado (segundos)"
+          "save_delay_seconds": "Retraso de guardado de estado"
+        },
+        "sections": {
+          "timings": {
+            "name": "Tiempos del motor",
+            "data": {
+              "ble_unknown_debounce_s": "Filtro anti-parpadeo BLE (unknown)",
+              "away_grace_ttl_s": "Tiempo de gracia antes de salir (away)",
+              "virtual_hold_ttl_s": "Duración de retención virtual de habitación",
+              "face_hold_s": "Duración de anclaje por rostro",
+              "source_health_debounce_s": "Filtro anti-parpadeo de cobertura"
+            }
+          }
         }
       }
     }
@@ -68,6 +180,27 @@
             }
           }
         }
+      }
+    }
+  },
+  "selector": {
+    "choices": {
+      "options": {
+        "__add__": "Agregar nuevo",
+        "__back__": "Volver al menú",
+        "any_detection": "Cualquier detección",
+        "mapped_current_zone": "Solo zonas mapeadas",
+        "binary_presence": "Radar binario / presencia",
+        "count": "Sensor de conteo de personas",
+        "mtr_count": "Radar multizona (MTR)",
+        "bermuda_area": "Área Bluetooth (Bermuda)",
+        "bermuda_signal": "Distancia BLE por receptor (Bermuda)",
+        "wifi_tracker": "Tracker Wi-Fi / AP",
+        "gps_tracker": "Tracker GPS",
+        "person_home": "Persona de Home Assistant",
+        "frigate_events": "Eventos de objetos Frigate (MQTT)",
+        "frigate_face": "Reconocimiento facial Frigate (MQTT)",
+        "source_health": "Salud de infraestructura"
       }
     }
   }
