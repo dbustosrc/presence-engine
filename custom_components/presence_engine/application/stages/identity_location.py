@@ -27,6 +27,8 @@ class _PersonMemory:
     is_virtual_hold: bool = False
     last_confirmed_at: float | None = None
     last_indoor_seen_at: float | None = None
+    away_deadline_at: float | None = None
+    departed_at: float | None = None
 
 
 class IdentityLocationResolver:
@@ -83,7 +85,7 @@ class IdentityLocationResolver:
         home_flags: dict[str, bool] = {}
         for pid in all_people:
             home_flags[pid] = self._resolve_home_state(
-                self._memory[pid], by_person.get(pid, []), now
+                self._memory[pid], by_person.get(pid, []), physical, now
             )
 
         people_home_count = sum(1 for is_h in home_flags.values() if is_h)
@@ -102,7 +104,7 @@ class IdentityLocationResolver:
         return decisions
 
     def next_deadline(self, now: float) -> float | None:
-        """Return the earliest future virtual-hold or away-grace deadline, if any."""
+        """Return the earliest future virtual-hold or active away-grace deadline, if any."""
         deadlines: list[float] = []
         for mem in self._memory.values():
             if not mem.is_home:
@@ -111,10 +113,8 @@ class IdentityLocationResolver:
                 hold_exp = mem.last_confirmed_at + self._policies.virtual_hold_ttl_s
                 if hold_exp > now:
                     deadlines.append(hold_exp)
-            if mem.last_indoor_seen_at is not None:
-                away_exp = mem.last_indoor_seen_at + self._policies.away_grace_ttl_s
-                if away_exp > now:
-                    deadlines.append(away_exp)
+            if mem.away_deadline_at is not None and mem.away_deadline_at > now:
+                deadlines.append(mem.away_deadline_at)
         return min(deadlines) if deadlines else None
 
     def _group_by_person(
@@ -130,40 +130,104 @@ class IdentityLocationResolver:
         self,
         mem: _PersonMemory,
         person_signals: list[NormalizedSignal],
+        physical: dict[str, PhysicalAreaState],
         now: float,
     ) -> bool:
         has_indoor = any(
             s.is_active and s.tier in (SignalTier.FACE, SignalTier.BLE, SignalTier.WIFI)
             for s in person_signals
         )
-        has_home_scope = any(
-            s.is_active and s.tier == SignalTier.HOME_SCOPE for s in person_signals
+        # Physical body continuity: if the person's last confirmed room still has an active
+        # radar/camera body, keep them HOME even if their phone is powered off or battery dead.
+        physical_retains_body = (
+            mem.is_home
+            and mem.area_id is not None
+            and mem.area_id in physical
+            and physical[mem.area_id].is_occupied
         )
+        if has_indoor or physical_retains_body:
+            mem.is_home = True
+            mem.last_indoor_seen_at = now
+            mem.away_deadline_at = None
+            mem.departed_at = None
+            return True
+
+        # Evaluate HOME_SCOPE freshness causally (ignore frozen GPS echoes predating departure).
+        last_room_radar_empty = (
+            mem.area_id is not None
+            and mem.area_id in self._topology.radar_monitored_areas
+            and mem.area_id in physical
+            and not physical[mem.area_id].is_occupied
+        )
+        disconnect_times = [
+            s.observed_at
+            for s in person_signals
+            if (not s.is_active) and s.kind in (EvidenceKind.BERMUDA_AREA, EvidenceKind.WIFI_AP)
+        ]
+        local_disconnect_at = max(disconnect_times) if disconnect_times else 0.0
+
+        fresh_gps_entities: set[str] = set()
+        has_fresh_gps_home = False
+        for sig in person_signals:
+            if sig.kind != EvidenceKind.GPS_HOME or not sig.is_active:
+                continue
+            # A GPS fix observed BEFORE a confirmed departure (or before walking out of a
+            # radar-empty room & dropping BLE/Wi-Fi) cannot prove post-departure presence.
+            if mem.departed_at is not None and sig.observed_at <= mem.departed_at:
+                continue
+            if last_room_radar_empty and local_disconnect_at > 0.0 and sig.observed_at < local_disconnect_at:
+                continue
+            has_fresh_gps_home = True
+            ent = sig.metadata.get("entity_id")
+            if isinstance(ent, str) and ent:
+                fresh_gps_entities.add(ent)
+
+        has_fresh_person_home = False
+        for sig in person_signals:
+            if sig.kind != EvidenceKind.PERSON_HOME or not sig.is_active:
+                continue
+            tracker_src = str(sig.metadata.get("tracker_source") or "")
+            if tracker_src and tracker_src in self._topology.gps_entity_ids:
+                if tracker_src in fresh_gps_entities:
+                    has_fresh_person_home = True
+            else:
+                has_fresh_person_home = True
+
+        if has_fresh_gps_home or has_fresh_person_home:
+            mem.is_home = True
+            mem.away_deadline_at = None
+            mem.departed_at = None
+            return True
+
         has_explicit_away = any(
-            (not s.is_active) and s.kind == EvidenceKind.PERSON_HOME
+            (not s.is_active) and s.kind in (EvidenceKind.PERSON_HOME, EvidenceKind.GPS_HOME)
             for s in person_signals
         )
 
-        if has_indoor:
-            mem.is_home = True
-            mem.last_indoor_seen_at = now
-            return True
-        if has_home_scope:
-            mem.is_home = True
-            return True
-
-        # Never drop HOME -> AWAY during a brief indoor room transition.
+        # Never drop HOME -> AWAY during brief room transitions or unmonitored sleep (phone off).
         if mem.is_home and mem.last_indoor_seen_at is not None:
             since_indoor = now - mem.last_indoor_seen_at
-            if not has_explicit_away and since_indoor <= self._policies.away_grace_ttl_s:
-                return True
-            if has_explicit_away and since_indoor <= self._policies.ble_unknown_debounce_s:
-                return True
+            if has_explicit_away:
+                if since_indoor <= self._policies.ble_unknown_debounce_s:
+                    mem.away_deadline_at = mem.last_indoor_seen_at + self._policies.ble_unknown_debounce_s
+                    return True
+            else:
+                # If last confirmed area has NO radar (e.g. bedroom) and no GPS confirmed away,
+                # do not invent a departure when the phone simply powers off.
+                if mem.area_id is not None and mem.area_id not in self._topology.radar_monitored_areas:
+                    mem.away_deadline_at = None
+                    return True
+                if since_indoor <= self._policies.away_grace_ttl_s:
+                    mem.away_deadline_at = mem.last_indoor_seen_at + self._policies.away_grace_ttl_s
+                    return True
 
+        if mem.is_home:
+            mem.departed_at = now
         mem.is_home = False
         mem.area_id = None
         mem.is_virtual_hold = False
         mem.source_tier = "none"
+        mem.away_deadline_at = None
         return False
 
     def _resolve_person_room(
@@ -240,6 +304,17 @@ class IdentityLocationResolver:
         self._apply_physical_fusion(
             mem, scores, tiers, physical, ble_area_sig, is_sole_home_person, now
         )
+
+        # Physical body continuity: if phone is off (no BLE/Face) but radar/camera still detects
+        # an active body in the person's last confirmed room, keep them confirmed there.
+        if (
+            not scores
+            and mem.area_id is not None
+            and mem.area_id in physical
+            and physical[mem.area_id].is_occupied
+        ):
+            scores[mem.area_id] = self._policies.physical_handoff_score
+            tiers[mem.area_id] = "physical_hold"
 
         # Tier 4: Wi-Fi AP fallback ONLY when no Face, BLE, or physical-handoff candidate exists!
         if not has_ble and not scores:

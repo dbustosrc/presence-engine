@@ -37,6 +37,7 @@ def _build_topology() -> Topology:
         areas=areas,
         known_people=("david", "nelly"),
         radar_monitored_areas=frozenset({"office", "living_room", "dining_room", "kitchen"}),
+        gps_entity_ids=frozenset({"device_tracker.pixel_10_pro_2", "device_tracker.google_maps_david"}),
     )
 
 
@@ -55,6 +56,7 @@ def _sig(
     expires_at: float | None = None,
     source_id: str = "src",
     healthy: bool = True,
+    metadata: dict | None = None,
 ) -> NormalizedSignal:
     return NormalizedSignal(
         signal_key=key,
@@ -70,6 +72,7 @@ def _sig(
         distance_m=distance_m,
         expires_at=expires_at,
         is_healthy=healthy,
+        metadata=metadata or {},
     )
 
 
@@ -252,6 +255,123 @@ class PipelineCoreTests(unittest.TestCase):
         res = restored.evaluate(210.0)
         self.assertEqual(res.snapshot.people["david"].state, "office")
         self.assertTrue(res.snapshot.people["david"].is_virtual_hold)
+
+    def test_phone_powered_off_in_radar_room_stays_confirmed_by_physical_body(self) -> None:
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=100.0),
+                _sig("wifi:david", SignalTier.WIFI, EvidenceKind.WIFI_AP, area="office", person="david", now=100.0),
+                _sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="office", count=1, now=100.0),
+            ],
+            100.0,
+        )
+        # User powers off phone: BLE -> unknown, Wi-Fi -> not_home, but Office radar stays ON
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, active=False, area=None, person="david", now=120.0),
+                _sig("wifi:david", SignalTier.WIFI, EvidenceKind.WIFI_AP, active=False, area=None, person="david", now=120.0),
+            ],
+            120.0,
+        )
+        # Even 10 minutes later, radar body keeps David solidly confirmed in office
+        later = self.engine.evaluate(720.0)
+        david = later.snapshot.people["david"]
+        self.assertTrue(david.is_home)
+        self.assertEqual(david.state, "office")
+        self.assertIn(david.source_tier, ("physical", "physical_hold"))
+        self.assertFalse(david.is_virtual_hold)
+
+    def test_phone_powered_off_in_unmonitored_bedroom_does_not_invent_departure(self) -> None:
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="master_bedroom", person="david", now=100.0),
+                _sig("wifi:david", SignalTier.WIFI, EvidenceKind.WIFI_AP, area="master_bedroom", person="david", now=100.0),
+            ],
+            100.0,
+        )
+        # Phone powers off while sleeping in master_bedroom (no radar, no GPS away)
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, active=False, area=None, person="david", now=120.0),
+                _sig("wifi:david", SignalTier.WIFI, EvidenceKind.WIFI_AP, active=False, area=None, person="david", now=120.0),
+            ],
+            120.0,
+        )
+        later = self.engine.evaluate(400.0)
+        self.assertTrue(later.snapshot.people["david"].is_home)
+        self.assertNotEqual(later.snapshot.people["david"].state, "away")
+
+    def test_real_departure_with_frozen_companion_gps_and_empty_radar_goes_away(self) -> None:
+        # Companion GPS reported home right before leaving; person.* echoes that same GPS.
+        self.engine.ingest_and_evaluate(
+            [
+                _sig(
+                    "gps:pixel",
+                    SignalTier.HOME_SCOPE,
+                    EvidenceKind.GPS_HOME,
+                    active=True,
+                    person="david",
+                    now=100.0,
+                    expires_at=1000.0,
+                    metadata={"entity_id": "device_tracker.pixel_10_pro_2"},
+                ),
+                _sig(
+                    "person:david",
+                    SignalTier.HOME_SCOPE,
+                    EvidenceKind.PERSON_HOME,
+                    active=True,
+                    person="david",
+                    now=100.0,
+                    metadata={"tracker_source": "device_tracker.pixel_10_pro_2"},
+                ),
+                _sig("wifi:david", SignalTier.WIFI, EvidenceKind.WIFI_AP, area="kitchen", person="david", now=100.0),
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="kitchen", person="david", now=100.0),
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="kitchen", count=1, now=100.0),
+            ],
+            100.0,
+        )
+        # User walks out of kitchen: Wi-Fi off, BLE off, kitchen radar confirmed empty (0)
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("wifi:david", SignalTier.WIFI, EvidenceKind.WIFI_AP, active=False, area=None, person="david", now=130.0),
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, active=False, area=None, person="david", now=140.0),
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="kitchen", count=0, now=140.0),
+            ],
+            140.0,
+        )
+        # After away_grace_ttl_s (90s) + ble debounce (12s), frozen pre-departure GPS does not hold home
+        away_res = self.engine.evaluate(250.0)
+        self.assertEqual(away_res.snapshot.people["david"].state, "away")
+        self.assertFalse(away_res.snapshot.is_occupied)
+        self.assertEqual(away_res.events[0].event_type, "person_left_home")
+        # Next evaluation MUST stay away (no resurrection by pre-departure frozen GPS)
+        stay_away = self.engine.evaluate(255.0)
+        self.assertEqual(stay_away.snapshot.people["david"].state, "away")
+        self.assertFalse(stay_away.snapshot.is_occupied)
+
+    def test_source_health_debounce_ignores_brief_blips_and_flags_sustained_outage(self) -> None:
+        # 2-second blip should NOT trigger coverage_degraded
+        self.engine.ingest_and_evaluate(
+            [_sig("health:cam1", SignalTier.HOME_SCOPE, EvidenceKind.SOURCE_HEALTH, healthy=False, source_id="cam1", now=100.0)],
+            100.0,
+        )
+        self.assertFalse(self.engine.snapshot.coverage_degraded)
+        self.assertEqual(self.engine.next_deadline(100.0), 115.0)
+        self.engine.ingest_and_evaluate(
+            [_sig("health:cam1", SignalTier.HOME_SCOPE, EvidenceKind.SOURCE_HEALTH, healthy=True, source_id="cam1", now=102.0)],
+            102.0,
+        )
+        self.assertFalse(self.engine.evaluate(120.0).snapshot.coverage_degraded)
+
+        # Sustained outage >= 15s DOES trigger coverage_degraded
+        self.engine.ingest_and_evaluate(
+            [_sig("health:cam1", SignalTier.HOME_SCOPE, EvidenceKind.SOURCE_HEALTH, healthy=False, source_id="cam1", now=200.0)],
+            200.0,
+        )
+        self.assertFalse(self.engine.evaluate(210.0).snapshot.coverage_degraded)
+        res = self.engine.evaluate(216.0)
+        self.assertTrue(res.snapshot.coverage_degraded)
+        self.assertEqual(res.snapshot.degraded_sources, ("cam1",))
 
 
 if __name__ == "__main__":

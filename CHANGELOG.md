@@ -1,5 +1,13 @@
 # Historial de cambios
 
+## 1.0.1 — Salida causal sin eco GPS, retención corporal con teléfono apagado y debounce de salud
+
+- **Frescura GPS y eliminación de "eco congelado" en `person.*`:** `GpsTrackerAdapter` respeta `expires_after_seconds` y `timestamp_attribute`; si `person.*` replica un GPS configurado que ya caducó o es anterior a la salida local (Wi-Fi/BLE inactivos y último cuarto con radar confirmado vacío), no retiene falsamente el estado `home`.
+- **Retención por cuerpo físico (`physical_hold`) con teléfono apagado:** si una persona apaga el teléfono o se queda sin batería en un cuarto con radar o cámara activos, su cuerpo físico la mantiene confirmada en esa habitación sin pasar a `away` ni caducar el hold virtual.
+- **Honestidad en cuartos sin radar:** si se pierde BLE/Wi-Fi en una habitación sin radar (p. ej. dormitorio) y ningún GPS confirma salida exterior, el motor no inventa una salida falsa.
+- **Debounce de salud de fuentes (`15 s`):** `SignalStabilizer` filtra micro-cortes de `1–3 s` en sensores de infraestructura para evitar parpadeos en `binary_sensor.home_presence_coverage_degraded`.
+- **Migración limpia de `.storage` v1 → v2:** implementada `_async_migrate_func` en `HaStateStoreRepository` para evitar el error puntual en el primer arranque tras actualizar desde `v0.5.x`.
+
 ## 1.0.0 — Rediseño Clean Architecture, salidas decididas y Recorder ligero
 
 - **Arquitectura limpia (Clean Architecture + SOLID + Patrones):** reescritura modular en 4 capas estrictas (`domain/`, `application/`, `adapters/`, `infrastructure/`) con regla de dependencias verificada por pruebas AST (`tests/test_architecture_boundaries.py`), reduciendo el código base en ~65 %.

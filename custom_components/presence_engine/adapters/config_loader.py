@@ -71,6 +71,7 @@ def load_configuration(raw: dict[str, Any] | None) -> LoadedConfiguration:
 
     enabled_sources: list[dict[str, Any]] = []
     radar_monitored: set[str] = set()
+    gps_entities: set[str] = set()
     people_set: set[str] = {str(v) for v in identities_raw.values() if v}
 
     entity_map: dict[str, list[dict[str, Any]]] = {}
@@ -85,6 +86,10 @@ def load_configuration(raw: dict[str, Any] | None) -> LoadedConfiguration:
         enabled_sources.append(src)
         if src.get("identity"):
             people_set.add(str(src["identity"]))
+        if adapter_name == "gps_tracker":
+            for eid in src.get("entity_ids") or ():
+                if isinstance(eid, str) and eid:
+                    gps_entities.add(eid)
         _collect_source_metadata(src, adapter_name, radar_monitored, people_set)
         for eid in _subscribed_entities_for_source(src, adapter_name):
             entity_map.setdefault(eid, []).append(src)
@@ -106,6 +111,7 @@ def load_configuration(raw: dict[str, Any] | None) -> LoadedConfiguration:
         areas=areas,
         known_people=tuple(sorted(people_set)),
         radar_monitored_areas=frozenset(radar_monitored & set(areas.keys())),
+        gps_entity_ids=frozenset(gps_entities),
     )
 
     return LoadedConfiguration(

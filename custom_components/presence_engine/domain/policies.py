@@ -42,3 +42,6 @@ class EnginePolicies:
 
     # Burst coalescing window for Home Assistant state events.
     coalesce_window_s: float = 0.20
+
+    # Debounce brief 1-3s infrastructure/ESPHome dropouts before flagging coverage_degraded.
+    source_health_debounce_s: float = 15.0

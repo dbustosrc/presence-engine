@@ -55,6 +55,7 @@ class Topology:
     areas: dict[str, AreaDefinition]
     known_people: tuple[str, ...]
     radar_monitored_areas: frozenset[str] = field(default_factory=frozenset)
+    gps_entity_ids: frozenset[str] = field(default_factory=frozenset)
 
     def floor_of(self, area_id: str | None) -> str | None:
         """Return the floor ID for an area, or None if unknown."""

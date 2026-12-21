@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from ..domain.models import EvidenceKind, NormalizedSignal, SignalTier
-from .base import is_unavailable, normalize_area_id
+from .base import is_unavailable, normalize_area_id, parse_float
 
 
 class WifiTrackerAdapter:
@@ -85,6 +86,7 @@ class PersonHomeAdapter:
                 observed_at=observed_at,
                 person_id=source_cfg.get("identity"),
                 confidence=0.9 if is_home else 0.0,
+                metadata={"tracker_source": tracker_src} if tracker_src else {},
             )
         ]
 
@@ -99,7 +101,7 @@ class PersonHomeAdapter:
 
 
 class GpsTrackerAdapter:
-    """Translates GPS device trackers into HOME_SCOPE signals (never invents rooms)."""
+    """Translates GPS device trackers into HOME_SCOPE signals with TTL freshness."""
 
     adapter_type = "gps_tracker"
 
@@ -116,6 +118,12 @@ class GpsTrackerAdapter:
         source_id = str(source_cfg["source_id"])
         options = source_cfg.get("options") or {}
         is_home = str(state).strip().lower() == "home"
+        ttl = parse_float(source_cfg.get("expires_after_seconds"))
+        ts_attr = options.get("timestamp_attribute")
+        effective_ts = (
+            _parse_timestamp_attr(attributes.get(ts_attr), observed_at) if ts_attr else observed_at
+        )
+        expires_at = (effective_ts + ttl) if (is_home and ttl is not None and ttl > 0.0) else None
         return [
             NormalizedSignal(
                 signal_key=f"gps:{source_id}",
@@ -123,10 +131,12 @@ class GpsTrackerAdapter:
                 tier=SignalTier.HOME_SCOPE,
                 kind=EvidenceKind.GPS_HOME,
                 is_active=is_home,
-                observed_at=observed_at,
+                observed_at=effective_ts,
                 person_id=source_cfg.get("identity"),
                 device_id=options.get("device_id"),
                 confidence=0.8 if is_home else 0.0,
+                expires_at=expires_at,
+                metadata={"entity_id": entity_id},
             )
         ]
 
@@ -186,3 +196,17 @@ class SourceHealthAdapter:
         observed_at: float,
     ) -> list[NormalizedSignal]:
         return []
+
+
+def _parse_timestamp_attr(raw: Any, fallback: float) -> float:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        return float(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            return fallback
+    return fallback
