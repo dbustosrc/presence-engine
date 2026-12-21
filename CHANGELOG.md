@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 1.1.1 — Invalidación física de rostro y protección de habitación con radar activo
+
+- **Invalidación física inmediata del anclaje facial (`face_hold_s`):** un reconocimiento facial previo ya no congela a la persona en la habitación original si han pasado más de `5 s`, el radar/cámara de esa habitación confirma vacío físico y existen señales físicas o BLE más recientes en otra habitación (eliminando retenciones fantasmas y duplicados `cnt = 2` en recorridos de regreso).
+- **Protección de la habitación actual confirmada por radar (`Physical > BLE`):** si la habitación confirmada mantiene ocupación física activa, los saltos breves de BLE sin respaldo físico hacia habitaciones vacías o sin radar (p. ej. `Office -> Hallway` o `Living Room -> Guest Bedroom` de `2–4 s`) son filtrados manteniendo un solo ocupante real; si otra persona/visitante permanece en el cuarto original, un BLE sostenido durante `ble_unknown_debounce_s` (`12 s`) cede limpiamente el cambio sin quedarse atascado.
+
 ## 1.1.0 — Configuración gráfica paso a paso y opciones de tiempos del motor
 
 - **Formularios gráficos nativos en Config Flow / Reconfigurar:** menú interactivo bilingüe (EN/ES) con selectores nativos de Home Assistant para gestionar **Personas y sus sensores** (`person.*`, Bermuda, Wi-Fi, GPS con TTL y nombres de rostro Frigate desde una sola pantalla), **Áreas y adyacencia**, **Sensores de área y fuentes** (incluyendo radares multizona MTR) y **Cámaras Frigate** (zonas y PTZ), manteniendo **Importar / Exportar JSON** como opción alternativa avanzada.

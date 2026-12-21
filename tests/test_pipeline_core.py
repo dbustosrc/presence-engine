@@ -373,6 +373,100 @@ class PipelineCoreTests(unittest.TestCase):
         self.assertTrue(res.snapshot.coverage_degraded)
         self.assertEqual(res.snapshot.degraded_sources, ("cam1",))
 
+    def test_face_anchor_invalidated_immediately_when_face_room_empties_and_person_moves(self) -> None:
+        # Face recognition anchors David in kitchen at t=100 (45s TTL -> t=145).
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="kitchen", person="david", now=100.0),
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="kitchen", count=1, now=100.0),
+                _sig(
+                    "face:david",
+                    SignalTier.FACE,
+                    EvidenceKind.FACE_RECOGNITION,
+                    area="kitchen",
+                    person="david",
+                    confidence=0.96,
+                    expires_at=145.0,
+                    now=100.0,
+                ),
+            ],
+            100.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "kitchen")
+        self.assertEqual(self.engine.snapshot.people["david"].source_tier, "face")
+
+        # At t=109, kitchen radar empties; at t=111, David enters living_room (radar + BLE).
+        res = self.engine.ingest_and_evaluate(
+            [
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="kitchen", count=0, now=109.0),
+                _sig("radar:living", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="living_room", count=1, now=111.0),
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="living_room", person="david", now=111.0),
+            ],
+            111.0,
+        )
+        self.assertEqual(res.snapshot.people["david"].state, "living_room")
+        self.assertEqual(res.snapshot.people["david"].source_tier, "physical_ble")
+        self.assertEqual(res.snapshot.total_count, 1)
+        self.assertEqual(res.snapshot.occupied_areas, ("living_room",))
+
+        # Brief BLE blip back to empty kitchen at t=118 must NOT resurrect the invalidated face anchor.
+        blip = self.engine.ingest_and_evaluate(
+            [
+                _sig("radar:living", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="living_room", count=0, now=115.0),
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="kitchen", person="david", now=118.0),
+            ],
+            118.0,
+        )
+        self.assertNotEqual(blip.snapshot.people["david"].source_tier, "face")
+
+    def test_radar_occupied_current_room_blocks_uncorroborated_ble_blip(self) -> None:
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=100.0),
+                _sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="office", count=1, now=100.0),
+            ],
+            100.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "office")
+
+        # 2-second uncorroborated BLE blip to hallway while office radar stays ON -> stays office, cnt=1!
+        blip = self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="hallway", person="david", now=110.0)],
+            110.0,
+        )
+        self.assertEqual(blip.snapshot.people["david"].state, "office")
+        self.assertEqual(blip.snapshot.total_count, 1)
+        self.assertEqual(blip.snapshot.occupied_areas, ("office",))
+        self.assertEqual(self.engine.next_deadline(110.0), 122.0)
+
+        # When office radar clears at t=113 (real exit), switches cleanly to hallway immediately!
+        left = self.engine.ingest_and_evaluate(
+            [_sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="office", count=0, now=113.0)],
+            113.0,
+        )
+        self.assertEqual(left.snapshot.people["david"].state, "hallway")
+        self.assertEqual(left.snapshot.total_count, 1)
+
+    def test_steady_ble_in_other_room_yields_after_debounce_when_guest_remains_in_radar_room(self) -> None:
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=100.0),
+                _sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="office", count=1, now=100.0),
+            ],
+            100.0,
+        )
+        # David walks to master_bedroom (no radar), while another person keeps office radar ON.
+        self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="master_bedroom", person="david", now=110.0)],
+            110.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "office")
+        # After 12s steady BLE in master_bedroom, David moves and office keeps 1 unidentified occupant.
+        moved = self.engine.evaluate(122.5)
+        self.assertEqual(moved.snapshot.people["david"].state, "master_bedroom")
+        self.assertEqual(moved.snapshot.areas["office"].unidentified_count, 1)
+        self.assertEqual(moved.snapshot.total_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

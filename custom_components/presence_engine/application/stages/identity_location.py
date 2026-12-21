@@ -17,6 +17,9 @@ from ...domain.models import (
 from ...domain.policies import EnginePolicies
 
 
+_FACE_MIN_LOCK_S = 5.0
+
+
 @dataclass
 class _PersonMemory:
     """Minimal internal state remembered across evaluations for one person."""
@@ -29,6 +32,10 @@ class _PersonMemory:
     last_indoor_seen_at: float | None = None
     away_deadline_at: float | None = None
     departed_at: float | None = None
+    ble_challenger_area: str | None = None
+    ble_challenger_since: float | None = None
+    invalidated_face_at: float | None = None
+    face_recheck_deadline_at: float | None = None
 
 
 class IdentityLocationResolver:
@@ -104,7 +111,7 @@ class IdentityLocationResolver:
         return decisions
 
     def next_deadline(self, now: float) -> float | None:
-        """Return the earliest future virtual-hold or active away-grace deadline, if any."""
+        """Return the earliest future hold, away-grace, or confirmation deadline."""
         deadlines: list[float] = []
         for mem in self._memory.values():
             if not mem.is_home:
@@ -115,6 +122,12 @@ class IdentityLocationResolver:
                     deadlines.append(hold_exp)
             if mem.away_deadline_at is not None and mem.away_deadline_at > now:
                 deadlines.append(mem.away_deadline_at)
+            if mem.ble_challenger_area is not None and mem.ble_challenger_since is not None:
+                challenger_exp = mem.ble_challenger_since + self._policies.ble_unknown_debounce_s
+                if challenger_exp > now:
+                    deadlines.append(challenger_exp)
+            if mem.face_recheck_deadline_at is not None and mem.face_recheck_deadline_at > now:
+                deadlines.append(mem.face_recheck_deadline_at)
         return min(deadlines) if deadlines else None
 
     def _group_by_person(
@@ -228,6 +241,9 @@ class IdentityLocationResolver:
         mem.is_virtual_hold = False
         mem.source_tier = "none"
         mem.away_deadline_at = None
+        mem.ble_challenger_area = None
+        mem.ble_challenger_since = None
+        mem.face_recheck_deadline_at = None
         return False
 
     def _resolve_person_room(
@@ -270,21 +286,19 @@ class IdentityLocationResolver:
     ) -> tuple[dict[str, float], dict[str, str]]:
         scores: dict[str, float] = {}
         tiers: dict[str, str] = {}
+        ble_area_sig = self._best_ble_area(person_signals)
 
-        # Tier 1: Direct Face Recognition (highest authority).
-        face_sigs = [
-            s for s in person_signals
-            if s.is_active and s.kind == EvidenceKind.FACE_RECOGNITION and s.area_id in self._topology.areas
-        ]
-        if face_sigs:
-            best_face = max(face_sigs, key=lambda s: (s.confidence, s.observed_at))
-            assert best_face.area_id is not None
-            scores[best_face.area_id] = round(self._policies.face_score * best_face.confidence, 3)
-            tiers[best_face.area_id] = "face"
+        # Tier 1: Direct Face Recognition (highest authority unless physically invalidated).
+        face_winner = self._resolve_face_candidate(mem, person_signals, physical, ble_area_sig, now)
+        if face_winner is not None:
+            face_area, face_score = face_winner
+            mem.ble_challenger_area = None
+            mem.ble_challenger_since = None
+            scores[face_area] = face_score
+            tiers[face_area] = "face"
             return scores, tiers
 
         # Tier 2 + 3: Bermuda BLE fused with Physical Radar/Camera confirmation & veto.
-        ble_area_sig = self._best_ble_area(person_signals)
         ble_dist_by_area = self._best_ble_distances(person_signals)
         has_ble = ble_area_sig is not None or bool(ble_dist_by_area)
 
@@ -305,16 +319,9 @@ class IdentityLocationResolver:
             mem, scores, tiers, physical, ble_area_sig, is_sole_home_person, now
         )
 
-        # Physical body continuity: if phone is off (no BLE/Face) but radar/camera still detects
-        # an active body in the person's last confirmed room, keep them confirmed there.
-        if (
-            not scores
-            and mem.area_id is not None
-            and mem.area_id in physical
-            and physical[mem.area_id].is_occupied
-        ):
-            scores[mem.area_id] = self._policies.physical_handoff_score
-            tiers[mem.area_id] = "physical_hold"
+        # Physical body continuity (Physical > BLE): protect a physically occupied current room
+        # against phone-off silence and brief uncorroborated BLE blips into other rooms.
+        self._apply_physical_continuity(mem, scores, tiers, physical, ble_area_sig, now)
 
         # Tier 4: Wi-Fi AP fallback ONLY when no Face, BLE, or physical-handoff candidate exists!
         if not has_ble and not scores:
@@ -329,6 +336,96 @@ class IdentityLocationResolver:
                 tiers[latest_wifi.area_id] = "wifi"
 
         return scores, tiers
+
+    def _resolve_face_candidate(
+        self,
+        mem: _PersonMemory,
+        person_signals: list[NormalizedSignal],
+        physical: dict[str, PhysicalAreaState],
+        ble_area_sig: NormalizedSignal | None,
+        now: float,
+    ) -> tuple[str, float] | None:
+        """Select Tier 1 face winner unless the face room emptied and the person moved."""
+        mem.face_recheck_deadline_at = None
+        face_sigs = [
+            s
+            for s in person_signals
+            if (
+                s.is_active
+                and s.kind == EvidenceKind.FACE_RECOGNITION
+                and s.area_id in self._topology.areas
+            )
+        ]
+        if not face_sigs:
+            return None
+        best_face = max(face_sigs, key=lambda s: (s.confidence, s.observed_at))
+        assert best_face.area_id is not None
+        if mem.invalidated_face_at is not None and best_face.observed_at <= mem.invalidated_face_at:
+            return None
+
+        face_area = best_face.area_id
+        face_phys_occupied = self._is_physically_confirmed(face_area, physical)
+        if not face_phys_occupied:
+            other_phys_active = any(
+                aid != face_area and self._is_physically_confirmed(aid, physical)
+                for aid in physical
+            )
+            other_ble_after_face = (
+                ble_area_sig is not None
+                and not ble_area_sig.metadata.get("debounced")
+                and ble_area_sig.area_id != face_area
+                and ble_area_sig.observed_at > best_face.observed_at
+            )
+            if other_phys_active or other_ble_after_face:
+                if (now - best_face.observed_at) > _FACE_MIN_LOCK_S:
+                    mem.invalidated_face_at = best_face.observed_at
+                    return None
+                mem.face_recheck_deadline_at = best_face.observed_at + _FACE_MIN_LOCK_S
+
+        return face_area, round(self._policies.face_score * best_face.confidence, 3)
+
+    def _apply_physical_continuity(
+        self,
+        mem: _PersonMemory,
+        scores: dict[str, float],
+        tiers: dict[str, str],
+        physical: dict[str, PhysicalAreaState],
+        ble_area_sig: NormalizedSignal | None,
+        now: float,
+    ) -> None:
+        """Protect radar/camera-confirmed current room from brief uncorroborated BLE blips."""
+        cur_area = mem.area_id
+        if cur_area is None or not self._is_physically_confirmed(cur_area, physical):
+            mem.ble_challenger_area = None
+            mem.ble_challenger_since = None
+            return
+
+        if ble_area_sig is not None and ble_area_sig.area_id and ble_area_sig.area_id != cur_area:
+            challenger = ble_area_sig.area_id
+            if mem.ble_challenger_area != challenger:
+                mem.ble_challenger_area = challenger
+                mem.ble_challenger_since = now
+            assert mem.ble_challenger_since is not None
+            if (now - mem.ble_challenger_since) >= self._policies.ble_unknown_debounce_s:
+                return
+        else:
+            mem.ble_challenger_area = None
+            mem.ble_challenger_since = None
+
+        if scores.get(cur_area, 0.0) < self._policies.physical_handoff_score:
+            scores[cur_area] = self._policies.physical_handoff_score
+            tiers[cur_area] = "physical_hold"
+
+    def _is_physically_confirmed(
+        self, area_id: str, physical: dict[str, PhysicalAreaState]
+    ) -> bool:
+        """Use radar occupancy for radar-monitored rooms, camera occupancy otherwise."""
+        phys = physical.get(area_id)
+        if phys is None:
+            return False
+        if area_id in self._topology.radar_monitored_areas:
+            return phys.radar_occupied
+        return phys.is_occupied
 
     def _apply_physical_fusion(
         self,
@@ -373,6 +470,11 @@ class IdentityLocationResolver:
                 and ble_area_id in self._topology.radar_monitored_areas
                 and not physical[ble_area_id].is_occupied
             )
+            ble_room_not_phys_occupied = (
+                ble_area_id is not None
+                and ble_area_id in physical
+                and not physical[ble_area_id].is_occupied
+            )
             sole_phys_override = (
                 is_sole_home_person
                 and ble_room_phys_empty
@@ -380,7 +482,12 @@ class IdentityLocationResolver:
             )
             eligible_handoff = (
                 (same_floor_as_ble and adj_to_ble and ble_room_phys_empty)
-                or (is_sole_home_person and adj_to_prev and ble_room_phys_empty)
+                or (
+                    is_sole_home_person
+                    and adj_to_prev
+                    and phys.radar_occupied
+                    and ble_room_not_phys_occupied
+                )
                 or (is_sole_home_person and ble_area_id is None)
                 or sole_phys_override
             )
@@ -421,6 +528,9 @@ class IdentityLocationResolver:
             elif mem.area_id is not None and mem.area_id != best_area and mem.is_virtual_hold:
                 reason = f"virtual_hold_cleared_by_{tiers.get(best_area, 'signal')}"
 
+            if chosen_area != mem.area_id:
+                mem.ble_challenger_area = None
+                mem.ble_challenger_since = None
             mem.area_id = chosen_area
             mem.source_tier = tiers.get(chosen_area, "ble")
             mem.is_virtual_hold = False
