@@ -107,10 +107,12 @@ def load_configuration(raw: dict[str, Any] | None) -> LoadedConfiguration:
         )
 
     ptz_entities = _extract_ptz_entities(cameras_raw)
+    camera_monitored = _extract_camera_areas(cameras_raw)
     topology = Topology(
         areas=areas,
         known_people=tuple(sorted(people_set)),
         radar_monitored_areas=frozenset(radar_monitored & set(areas.keys())),
+        camera_monitored_areas=frozenset(camera_monitored & set(areas.keys())),
         gps_entity_ids=frozenset(gps_entities),
     )
 
@@ -167,3 +169,20 @@ def _extract_ptz_entities(cameras: dict[str, dict[str, Any]]) -> frozenset[str]:
             if isinstance(val, str) and val:
                 ids.add(val)
     return frozenset(ids)
+
+
+def _extract_camera_areas(cameras: dict[str, dict[str, Any]]) -> set[str]:
+    areas: set[str] = set()
+    for cfg in cameras.values():
+        if not isinstance(cfg, dict):
+            continue
+        fixed = cfg.get("fixed_area")
+        if isinstance(fixed, str) and fixed:
+            areas.add(fixed)
+        for mapping_key in ("zone_to_area", "profile_to_area"):
+            mapping = cfg.get(mapping_key) or {}
+            if isinstance(mapping, dict):
+                for val in mapping.values():
+                    if isinstance(val, str) and val:
+                        areas.add(val)
+    return areas

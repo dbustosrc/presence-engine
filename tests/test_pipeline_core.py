@@ -37,6 +37,7 @@ def _build_topology() -> Topology:
         areas=areas,
         known_people=("david", "nelly"),
         radar_monitored_areas=frozenset({"office", "living_room", "dining_room", "kitchen"}),
+        camera_monitored_areas=frozenset({"hallway", "living_room", "dining_room", "kitchen"}),
         gps_entity_ids=frozenset({"device_tracker.pixel_10_pro_2", "device_tracker.google_maps_david"}),
     )
 
@@ -284,12 +285,22 @@ class PipelineCoreTests(unittest.TestCase):
     def test_phone_powered_off_in_unmonitored_bedroom_does_not_invent_departure(self) -> None:
         self.engine.ingest_and_evaluate(
             [
+                _sig(
+                    "gps:pixel",
+                    SignalTier.HOME_SCOPE,
+                    EvidenceKind.GPS_HOME,
+                    active=True,
+                    person="david",
+                    now=50.0,
+                    expires_at=950.0,
+                    metadata={"entity_id": "device_tracker.pixel_10_pro_2"},
+                ),
                 _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="master_bedroom", person="david", now=100.0),
                 _sig("wifi:david", SignalTier.WIFI, EvidenceKind.WIFI_AP, area="master_bedroom", person="david", now=100.0),
             ],
             100.0,
         )
-        # Phone powers off while sleeping in master_bedroom (no radar, no GPS away)
+        # Phone powers off while in master_bedroom (no radar, no camera, no GPS away)
         self.engine.ingest_and_evaluate(
             [
                 _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, active=False, area=None, person="david", now=120.0),
@@ -297,9 +308,46 @@ class PipelineCoreTests(unittest.TestCase):
             ],
             120.0,
         )
-        later = self.engine.evaluate(400.0)
-        self.assertTrue(later.snapshot.people["david"].is_home)
-        self.assertNotEqual(later.snapshot.people["david"].state, "away")
+        # After virtual_hold (180s) AND after GPS TTL (900s) across multiple ticks: NEVER home or away!
+        after_vhold = self.engine.evaluate(400.0)
+        self.assertTrue(after_vhold.snapshot.people["david"].is_home)
+        self.assertEqual(after_vhold.snapshot.people["david"].state, "master_bedroom")
+        self.assertTrue(after_vhold.snapshot.people["david"].is_virtual_hold)
+
+        after_gps = self.engine.evaluate(1000.0)
+        self.assertTrue(after_gps.snapshot.people["david"].is_home)
+        self.assertEqual(after_gps.snapshot.people["david"].state, "master_bedroom")
+
+        second_tick = self.engine.evaluate(1050.0)
+        self.assertTrue(second_tick.snapshot.people["david"].is_home)
+        self.assertEqual(second_tick.snapshot.people["david"].state, "master_bedroom")
+
+        # Walking out into hallway (face recognition, still no phone) clears hold immediately!
+        hall = self.engine.ingest_and_evaluate(
+            [
+                _sig(
+                    "face:david",
+                    SignalTier.FACE,
+                    EvidenceKind.FACE_RECOGNITION,
+                    area="hallway",
+                    person="david",
+                    confidence=0.96,
+                    expires_at=1110.0,
+                    now=1065.0,
+                )
+            ],
+            1065.0,
+        )
+        self.assertEqual(hall.snapshot.people["david"].state, "hallway")
+        self.assertFalse(hall.snapshot.people["david"].is_virtual_hold)
+
+        # Entering office (radar ON, still no phone) transitions cleanly to office!
+        office = self.engine.ingest_and_evaluate(
+            [_sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="office", count=1, now=1071.0)],
+            1071.0,
+        )
+        self.assertEqual(office.snapshot.people["david"].state, "office")
+        self.assertEqual(office.snapshot.total_count, 1)
 
     def test_real_departure_with_frozen_companion_gps_and_empty_radar_goes_away(self) -> None:
         # Companion GPS reported home right before leaving; person.* echoes that same GPS.

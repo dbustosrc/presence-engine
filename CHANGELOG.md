@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 1.1.4 — Continuidad de dormitorios sin sensores físicos sin saltos a `home`/`away`
+
+- **Conservación de `last_area_id` ante expiración de `virtual_hold` y TTL de GPS:** `IdentityLocationResolver` mantiene la última habitación conocida mientras la persona sigue en casa (solo se limpia al salir realmente a `away`), evitando que el vencimiento de un GPS estático (`900 s`) dispare un falso estado `away` tras expirar `virtual_hold`.
+- **Retención limpia en habitaciones sin radar ni cámara (`master_bedroom`, `guest_bedroom`):** `Topology.is_physically_monitored()` distingue áreas con radar o cámara (`camera_monitored_areas` + `radar_monitored_areas`) de dormitorios sin ningún sensor físico. Si el teléfono se apaga o desconecta en un dormitorio sin sensores y no hay GPS `not_home`, se conserva la habitación (`is_virtual_hold = True`) sin caer a `home` ni `away`, y se limpia al instante al aparecer en otra habitación (p. ej. `hallway` por rostro o `office` por radar).
+
 ## 1.1.3 — Protección contra micro-saltos BLE hacia habitaciones con radar vacío
 
 - **Guardia de transición hacia cuartos con radar vacío en `IdentityLocationResolver`:** si una persona sale de una habitación confirmada (p. ej. `living_room` hacia las escaleras) mientras BLE aún arrastra un blip hacia una habitación monitoreada por radar cuyo radar está confirmado vacío (`mtr_kitchen = 0`), el motor retiene la habitación actual durante `ble_unknown_debounce_s` (`12 s`) en lugar de producir un micro-salto de `1 s` hacia la habitación vacía; sigue cediendo al instante (`0 s`) si ese radar se activa o si BLE cambia a un cuarto sin radar (como `hallway`) y nunca bloquea el borrado inmediato de un `virtual_hold`.

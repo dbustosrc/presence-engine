@@ -26,6 +26,7 @@ class _PersonMemory:
 
     is_home: bool = False
     area_id: str | None = None
+    last_area_id: str | None = None
     source_tier: str = "none"
     is_virtual_hold: bool = False
     last_confirmed_at: float | None = None
@@ -58,6 +59,10 @@ class IdentityLocationResolver:
             mem.is_home = bool(entry.get("is_home", False))
             area = entry.get("area_id")
             mem.area_id = area if area in self._topology.areas else None
+            last_area = entry.get("last_area_id")
+            mem.last_area_id = (
+                last_area if last_area in self._topology.areas else mem.area_id
+            )
             mem.source_tier = str(entry.get("source_tier") or "none")
             mem.is_virtual_hold = bool(entry.get("is_virtual_hold", False))
             mem.last_confirmed_at = _as_float(entry.get("last_confirmed_at"))
@@ -69,6 +74,7 @@ class IdentityLocationResolver:
             pid: {
                 "is_home": mem.is_home,
                 "area_id": mem.area_id,
+                "last_area_id": mem.last_area_id,
                 "source_tier": mem.source_tier,
                 "is_virtual_hold": mem.is_virtual_hold,
                 "last_confirmed_at": mem.last_confirmed_at,
@@ -117,7 +123,11 @@ class IdentityLocationResolver:
         for mem in self._memory.values():
             if not mem.is_home:
                 continue
-            if mem.is_virtual_hold and mem.last_confirmed_at is not None:
+            if (
+                mem.is_virtual_hold
+                and mem.last_confirmed_at is not None
+                and self._topology.is_physically_monitored(mem.area_id)
+            ):
                 hold_exp = mem.last_confirmed_at + self._policies.virtual_hold_ttl_s
                 if hold_exp > now:
                     deadlines.append(hold_exp)
@@ -227,8 +237,9 @@ class IdentityLocationResolver:
                     return True
             else:
                 # If last confirmed area has NO radar (e.g. bedroom) and no GPS confirmed away,
-                # do not invent a departure when the phone simply powers off.
-                if mem.area_id is not None and mem.area_id not in self._topology.radar_monitored_areas:
+                # do not invent a departure when the phone simply powers off or GPS goes stale.
+                last_area = mem.area_id or mem.last_area_id
+                if last_area is not None and last_area not in self._topology.radar_monitored_areas:
                     mem.away_deadline_at = None
                     return True
                 if since_indoor <= self._policies.away_grace_ttl_s:
@@ -239,6 +250,7 @@ class IdentityLocationResolver:
             mem.departed_at = now
         mem.is_home = False
         mem.area_id = None
+        mem.last_area_id = None
         mem.area_entered_at = None
         mem.is_virtual_hold = False
         mem.source_tier = "none"
@@ -586,6 +598,7 @@ class IdentityLocationResolver:
                 mem.ble_challenger_since = None
                 mem.area_entered_at = now
             mem.area_id = chosen_area
+            mem.last_area_id = chosen_area
             mem.source_tier = tiers.get(chosen_area, "ble")
             mem.is_virtual_hold = False
             mem.last_confirmed_at = now
@@ -603,26 +616,27 @@ class IdentityLocationResolver:
                 decision_reason=reason,
             )
 
-        # No active room signal: apply bounded Virtual Hold if recently confirmed.
-        if (
-            mem.area_id is not None
-            and mem.last_confirmed_at is not None
-            and (now - mem.last_confirmed_at) <= self._policies.virtual_hold_ttl_s
-        ):
-            mem.is_virtual_hold = True
-            return PersonDecision(
-                person_id=person_id,
-                is_home=True,
-                area_id=mem.area_id,
-                floor_id=self._topology.floor_of(mem.area_id),
-                state=mem.area_id,
-                source_tier=mem.source_tier,
-                is_virtual_hold=True,
-                last_confirmed_at=mem.last_confirmed_at,
-                internal_score=0.25,
-                candidate_scores=rounded,
-                decision_reason="virtual_hold",
-            )
+        # No active room signal: hold bounded virtual hold, or retain an unmonitored room
+        # (no radar and no camera, e.g. bedroom while phone is off) until relocated or away.
+        if mem.area_id is not None and mem.last_confirmed_at is not None:
+            within_ttl = (now - mem.last_confirmed_at) <= self._policies.virtual_hold_ttl_s
+            is_unmonitored = not self._topology.is_physically_monitored(mem.area_id)
+            if within_ttl or is_unmonitored:
+                mem.is_virtual_hold = True
+                reason = "virtual_hold" if within_ttl else "unmonitored_room_hold"
+                return PersonDecision(
+                    person_id=person_id,
+                    is_home=True,
+                    area_id=mem.area_id,
+                    floor_id=self._topology.floor_of(mem.area_id),
+                    state=mem.area_id,
+                    source_tier=mem.source_tier,
+                    is_virtual_hold=True,
+                    last_confirmed_at=mem.last_confirmed_at,
+                    internal_score=0.25,
+                    candidate_scores=rounded,
+                    decision_reason=reason,
+                )
 
         # Still HOME, but no room currently known.
         mem.area_id = None

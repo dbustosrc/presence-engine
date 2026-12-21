@@ -55,6 +55,7 @@ class Topology:
     areas: dict[str, AreaDefinition]
     known_people: tuple[str, ...]
     radar_monitored_areas: frozenset[str] = field(default_factory=frozenset)
+    camera_monitored_areas: frozenset[str] = field(default_factory=frozenset)
     gps_entity_ids: frozenset[str] = field(default_factory=frozenset)
 
     def floor_of(self, area_id: str | None) -> str | None:
@@ -70,6 +71,12 @@ class Topology:
             return False
         area = self.areas.get(area_a)
         return area is not None and area_b in area.adjacent_areas
+
+    def is_physically_monitored(self, area_id: str | None) -> bool:
+        """Return whether an area has at least one radar or camera sensor."""
+        if not area_id:
+            return False
+        return area_id in self.radar_monitored_areas or area_id in self.camera_monitored_areas
 
 
 @dataclass(frozen=True, slots=True)
