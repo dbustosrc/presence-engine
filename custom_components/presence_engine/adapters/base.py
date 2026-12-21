@@ -1,69 +1,69 @@
-"""Common adapter contracts."""
+"""Adapter registry (Factory pattern) and shared parsing helpers."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Mapping, Protocol
+from typing import Any
 
-from ..engine import DeviceSignalSample, Observation, require_aware
-from ..radar import RadarSample
+from ..domain.ports import SourceAdapterPort
 
-
-@dataclass(frozen=True, slots=True)
-class AdapterEnvelope:
-    """Transport-neutral push message."""
-
-    channel_type: str
-    channel: str
-    payload: Mapping[str, Any]
-    observed_at: datetime
-    received_at: datetime
-
-    def __post_init__(self) -> None:
-        require_aware(self.observed_at, "envelope observed_at")
-        require_aware(self.received_at, "envelope received_at")
+UNAVAILABLE_STATES = frozenset({"", "unknown", "unavailable", "none", "null"})
 
 
-@dataclass(frozen=True, slots=True)
-class AdapterFailure:
-    source_id: str
-    error_type: str
-    message: str
+def is_unavailable(state: str | None) -> bool:
+    """Return whether a raw Home Assistant state string is unavailable."""
+    if state is None:
+        return True
+    return str(state).strip().lower() in UNAVAILABLE_STATES
 
 
-@dataclass(frozen=True, slots=True)
-class CameraAvailability:
-    """Coherent availability of one configured camera evidence channel."""
-
-    camera_id: str
-    available: bool
-
-
-@dataclass(frozen=True, slots=True)
-class SourceAvailability:
-    """Coherent availability of one normalized evidence source."""
-
-    source_id: str
-    available: bool
+def parse_float(value: Any) -> float | None:
+    """Safely coerce a numeric string/value to a finite float."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if num == num and num not in (float("inf"), float("-inf")) else None
 
 
-@dataclass(frozen=True, slots=True)
-class AdapterResult:
-    observations: tuple[Observation, ...] = ()
-    remove_source_ids: tuple[str, ...] = ()
-    end_observation_ids: tuple[str, ...] = ()
-    context_changed: bool = False
-    camera_availability: tuple[CameraAvailability, ...] = ()
-    source_availability: tuple[SourceAvailability, ...] = ()
-    ignored: bool = False
-    device_signals: tuple[DeviceSignalSample, ...] = ()
-    radar_signals: tuple[RadarSample, ...] = ()
+def parse_int(value: Any) -> int | None:
+    """Safely coerce a numeric string/value to a non-negative integer."""
+    num = parse_float(value)
+    if num is None:
+        return None
+    return max(0, int(round(num)))
 
 
-class SourceAdapter(Protocol):
-    source_id: str
+def normalize_area_id(raw_value: str | None, area_map: dict[str, str] | None = None) -> str | None:
+    """Map a display area name or slug to a canonical area ID."""
+    if is_unavailable(raw_value):
+        return None
+    text = str(raw_value).strip()
+    if area_map:
+        if text in area_map:
+            return area_map[text]
+        low = text.lower()
+        for k, v in area_map.items():
+            if k.lower() == low:
+                return v
+    return text.lower().replace(" ", "_")
 
-    def accepts(self, envelope: AdapterEnvelope) -> bool: ...
 
-    def parse(self, envelope: AdapterEnvelope) -> AdapterResult: ...
+class AdapterFactory:
+    """Open/Closed Factory mapping source adapter names to Strategy implementations."""
+
+    def __init__(self) -> None:
+        self._adapters: dict[str, SourceAdapterPort] = {}
+
+    def register(self, adapter: SourceAdapterPort) -> None:
+        """Register one family adapter by its adapter_type key."""
+        self._adapters[adapter.adapter_type] = adapter
+
+    def get(self, adapter_type: str) -> SourceAdapterPort | None:
+        """Resolve an adapter strategy by type name, or None if retired/unsupported."""
+        return self._adapters.get(adapter_type)
+
+    def supported_types(self) -> tuple[str, ...]:
+        """Return sorted supported adapter type identifiers."""
+        return tuple(sorted(self._adapters.keys()))

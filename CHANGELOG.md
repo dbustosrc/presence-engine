@@ -1,5 +1,16 @@
 # Historial de cambios
 
+## 1.0.0 — Rediseño Clean Architecture, salidas decididas y Recorder ligero
+
+- **Arquitectura limpia (Clean Architecture + SOLID + Patrones):** reescritura modular en 4 capas estrictas (`domain/`, `application/`, `adapters/`, `infrastructure/`) con regla de dependencias verificada por pruebas AST (`tests/test_architecture_boundaries.py`), reduciendo el código base en ~65 %.
+- **Salidas públicas binarias/decididas:** la incertidumbre y las puntuaciones permanecen estrictamente internas. Los sensores principales publican ocupación binaria (`on`/`off`), conteos enteros exactos y una única ubicación por persona (`<area_id>`, `home` o `away`), eliminando intervalos `[min, max]` y estados `possible`/`continued`.
+- **Jerarquía estricta y cero duplicación (`Face > Physical > BLE > Wi-Fi > HomeScope`):** Wi-Fi actúa solo como último respaldo cuando no existe rostro, radar ni BLE; cada persona aparece como máximo en un área.
+- **Borrado inmediato de presencia virtual:** cualquier detección jerárquicamente válida en otra habitación elimina al instante el hold virtual anterior.
+- **Cero caídas falsas a `away` / `unknown`:** separación de estado doméstico y habitación, filtro anti-parpadeo BLE de 12 s y aceptación directa de `person.*` con GPS.
+- **Fusión física radar/cámara + BLE:** confirmación física, veto de habitaciones vacías con radar y cobertura de áreas sin proxy BLE (como `dining_room`).
+- **Recorder, disco y CPU ligeros:** eliminación de `revision`/`snapshot_id` en atributos por persona y por área, supresión de escritura por entidad sin cambios (0 filas/día para personas ausentes), entidades diagnósticas deshabilitadas por defecto (`comparison_mode = false`), coalescencia de ráfagas de 200 ms, temporizador único guiado por eventos (sin polling), presenter memoizado por revisión y `.storage` compacto (< 1 KB frente a ~994 KB en `0.5.39`).
+- **Limpieza de alcance:** retirados `auxiliary_activity` (luces/multimedia), cliente HTTP de catálogo facial de Frigate, notificaciones persistentes de descubrimiento y proyecciones exclusivas de UI (`display_presences`). Compatibilidad directa con configuraciones JSON `schema_version: 1`.
+
 ## 0.5.39 — Asociación visual compatible con telemetría radar
 
 - Aplica la misma vinculación visual y continuidad BLE a los anclajes respaldados por medidas radar. La telemetría adicional ya no excluye esa ruta ni permite que un área BLE desconocida destruya una asociación corporal todavía corroborada.

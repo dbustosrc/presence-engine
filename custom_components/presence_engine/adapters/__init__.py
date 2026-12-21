@@ -1,33 +1,34 @@
-"""Source adapter registry."""
+"""Interface adapters layer for Presence Engine v1.0."""
 
-from .base import (
-    AdapterEnvelope,
-    AdapterFailure,
-    AdapterResult,
-    CameraAvailability,
-    SourceAvailability,
-    SourceAdapter,
+from .base import AdapterFactory
+from .bermuda_adapter import BermudaAreaAdapter, BermudaSignalAdapter
+from .config_loader import LoadedConfiguration, build_default_adapter_factory, load_configuration
+from .frigate_adapter import CameraGeometryResolver, FrigateEventsAdapter, FrigateFaceAdapter
+from .presenter import SnapshotPresenter
+from .radar_adapter import BinaryRadarAdapter, CountRadarAdapter, MultiZoneRadarAdapter
+from .tracker_adapter import (
+    GpsTrackerAdapter,
+    PersonHomeAdapter,
+    SourceHealthAdapter,
+    WifiTrackerAdapter,
 )
-from .entity import CameraAvailabilityAdapter, EntityStateAdapter, PTZContextAdapter
-from .frigate import (
-    FrigateEventAdapter,
-    FrigateFaceAdapter,
-    canonical_frigate_camera_id,
-)
-from .mtr import MTRCountAdapter
 
 __all__ = [
-    "AdapterEnvelope",
-    "AdapterFailure",
-    "AdapterResult",
-    "CameraAvailability",
-    "CameraAvailabilityAdapter",
-    "EntityStateAdapter",
-    "FrigateEventAdapter",
+    "AdapterFactory",
+    "BermudaAreaAdapter",
+    "BermudaSignalAdapter",
+    "BinaryRadarAdapter",
+    "CameraGeometryResolver",
+    "CountRadarAdapter",
+    "FrigateEventsAdapter",
     "FrigateFaceAdapter",
-    "canonical_frigate_camera_id",
-    "MTRCountAdapter",
-    "PTZContextAdapter",
-    "SourceAvailability",
-    "SourceAdapter",
+    "GpsTrackerAdapter",
+    "LoadedConfiguration",
+    "MultiZoneRadarAdapter",
+    "PersonHomeAdapter",
+    "SnapshotPresenter",
+    "SourceHealthAdapter",
+    "WifiTrackerAdapter",
+    "build_default_adapter_factory",
+    "load_configuration",
 ]

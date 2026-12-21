@@ -2,286 +2,72 @@
   "title": "Presence Engine",
   "config": {
     "step": {
-      "menu": {
-        "title": "Configuration",
-        "description": "Changes are kept in a draft until Review and save. JSON is optional.",
-        "menu_options": {
-          "areas": "Areas",
-          "identities": "People",
-          "cameras": "Cameras",
-          "sources": "Sources and receivers",
-          "discovery": "Discovery and exclusions",
-          "frigate": "Frigate and face discovery",
-          "advanced": "Advanced JSON import / export",
-          "save": "Review and save"
-        }
-      },
-      "areas": {
-        "title": "Areas",
-        "data": {
-          "item": "Component"
-        }
-      },
-      "identities": {
-        "title": "People",
-        "data": {
-          "item": "Component"
-        }
-      },
-      "cameras": {
-        "title": "Cameras",
-        "data": {
-          "item": "Component"
-        }
-      },
-      "sources": {
-        "title": "Sources and receivers",
-        "data": {
-          "item": "Component"
-        }
-      },
-      "discovery": {
-        "title": "Discovery and exclusions",
-        "data": {
-          "item": "Component",
-          "notify_new_sources": "Notify about new sources to review"
-        },
-        "description": "Review, add or ignore compatible channels; restoring an ignored one does not activate it. Changes apply only when saved. Optional notices group new devices inside Home Assistant, not on a phone; comparison mode and the first inventory do not notify."
-      },
-      "discovery_review": {
-        "title": "Review source",
-        "data": {
-          "action": "What would you like to do"
-        },
-        "description": "Entity: {entity}\nIntegration: {platform}\nCapability: {adapter}\nRelated channels: {channels}\n\n{detail}\n\nAdd opens a prefilled form; other channels are not added automatically. Ignore is retained by stable binding. Review later leaves sources unchanged. Everything remains a draft until saved."
-      },
-      "frigate": {
-        "title": "Frigate and face discovery",
-        "data": {
-          "discover_faces": "Discover recognized faces automatically",
-          "url": "Frigate base URL (optional)",
-          "username": "Username (optional)",
-          "password": "Password (optional)",
-          "cookie_name": "Authentication cookie name",
-          "refresh_catalogue": "Refresh the active face catalogue"
-        },
-        "description": "MQTT recognition discovers identities without the catalogue. The optional API is queried only when you select Refresh catalogue. No startup, MQTT-triggered or periodic requests. Credentials require HTTPS. Save connection changes before refreshing. {detail}"
-      },
-      "advanced": {
-        "title": "Advanced JSON import / export",
+      "user": {
+        "title": "Configure Presence Engine",
+        "description": "Paste your topology and sensor sources JSON configuration. {detail}",
         "data": {
           "configuration": "Configuration JSON"
-        },
-        "description": "Copy to export or paste to import. Passwords are omitted; unchanged connections retain their saved password. All fields remain supported. Import only changes the draft. {detail}"
-      },
-      "save": {
-        "title": "Review and save",
-        "data": {},
-        "description": "Save {areas} areas, {cameras} cameras and {sources} explicit sources. Existing entries reload only if configuration changes. {detail}"
-      },
-      "area_edit": {
-        "title": "Physical area",
-        "data": {
-          "id": "Stable ID",
-          "ha_area": "Home Assistant area",
-          "floor": "Floor",
-          "neighbours": "Adjacent areas",
-          "remove": "Remove (blocked if referenced)"
-        },
-        "description": "Use a stable ID or select an existing Home Assistant area. Adjacency is physical, not sensor coverage. {detail}"
-      },
-      "identity_edit": {
-        "title": "Person and associations",
-        "data": {
-          "id": "Stable ID",
-          "entities": "Associated person and Bermuda entities",
-          "face_names": "Frigate face names",
-          "bindings": "Stable identity associations"
-        },
-        "description": "Associate devices explicitly. A registered face alone does not prove presence. Stable IDs are not renamed. {detail}"
-      },
-      "camera_edit": {
-        "title": "Camera geometry",
-        "data": {
-          "id": "Stable ID",
-          "floor": "Floor",
-          "fixed_area": "Fixed area",
-          "admission_mode": "Detection admission",
-          "zone_to_area": "Zones and their areas",
-          "remove": "Remove (blocked if referenced)"
-        },
-        "description": "Use the Frigate camera ID. Replay aliases inherit this geometry automatically. Existing IDs are stable. {detail}",
-        "sections": {
-          "ptz": {
-            "name": "PTZ",
-            "data": {
-              "profile_to_area": "Profiles and their areas",
-              "profile_entity_id": "Profile entity",
-              "preset_entity_id": "Preset entity",
-              "movement_entity_id": "Movement entity",
-              "telemetry_entity_id": "Measured PTZ intervals entity",
-              "stable_states": "Stable movement states",
-              "moving_states": "Moving states"
-            }
-          },
-          "health": {
-            "name": "Availability",
-            "data": {
-              "availability_entity_ids": "Availability entities",
-              "availability_unavailable_states": "Unavailable states"
-            }
-          }
         }
       },
-      "source_edit": {
-        "title": "Detection source",
+      "reconfigure": {
+        "title": "Reconfigure Presence Engine",
+        "description": "Edit or import topology and sensor sources JSON. Reloads only if changed. {detail}",
         "data": {
-          "id": "Stable ID",
-          "enabled": "Enabled",
-          "topics": "MQTT topics",
-          "entity_ids": "Input entities",
-          "area": "Physical area",
-          "floor": "Floor",
-          "identity": "Canonical identity",
-          "camera_id": "Camera",
-          "labels": "Object classes (empty = all)",
-          "recognition_threshold": "Recognition threshold",
-          "identity_map": "Face names and identities",
-          "area_map": "Bermuda names and areas",
-          "device_id": "Device ID (same for this device's signals)",
-          "timestamp_attribute": "Provider GPS timestamp attribute (aware ISO timestamp; optional)",
-          "high_accuracy_m": "High geographic confidence: maximum reported error (m)",
-          "medium_accuracy_m": "Medium geographic confidence: maximum reported error (m)",
-          "active_states": "Positive activity states (no implied people)",
-          "activity_origin": "Activity provenance (never a body vote)",
-          "ap_attribute": "Tracker attribute containing the current AP (optional)",
-          "ap_area_map": "Access points and their areas (attachment only, not a person's room)",
-          "receiver_id": "Receiver ID (same for this receiver's signals)",
-          "metric": "BLE measurement",
-          "history_seconds": "History window (seconds)",
-          "history_limit": "Maximum samples for this signal",
-          "radar_channels": "Optional radar telemetry channels",
-          "total_entity_id": "Total count entity",
-          "zone_areas": "Zone entities and calibrated areas",
-          "ignored_source_ids": "Ignored person trackers",
-          "ignored_source_prefixes": "Ignored tracker prefixes",
-          "healthy_states": "Healthy states (choose one list)",
-          "unhealthy_states": "Unhealthy states (choose one list)"
-        },
-        "description": "Configure original inputs, never Presence Engine outputs. Disable a source to exclude it from discovery without changing its device. {detail}",
-        "sections": {
-          "advanced_source": {
-            "name": "Advanced details",
-            "data": {
-              "target_kind": "Target type",
-              "spatial_quality": "Location confidence",
-              "availability_role": "Availability role",
-              "dependency_group": "Shared observation group",
-              "coverage_group": "Coverage group",
-              "expires_after_seconds": "Evidence lifetime (seconds)",
-              "location_method": "Location method",
-              "target_id": "Target ID"
-            }
-          },
-          "radar": {
-            "name": "Optional radar telemetry (not additional presence)",
-            "data": {
-              "radar_channels": "Sensor-frame channels and slots, not person IDs",
-              "history_seconds": "History window (seconds; default 120)",
-              "history_limit": "Maximum samples per channel (default 32)"
-            }
-          }
-        }
-      },
-      "source_type": {
-        "title": "Source type",
-        "data": {
-          "adapter": "Source type"
+          "configuration": "Configuration JSON"
         }
       }
     },
     "error": {
-      "invalid_configuration": "The configuration is not valid.",
-      "cannot_refresh_catalogue": "The catalogue could not be updated. Check the saved connection. Previous names are preserved.",
-      "save_before_refresh": "Save the connection settings, then reopen Frigate to update the catalogue."
+      "invalid_configuration": "The configuration JSON is invalid."
     },
     "abort": {
       "single_instance_allowed": "Only one Presence Engine instance is supported.",
-      "no_changes": "No configuration changes."
+      "no_changes": "No configuration changes were detected."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Presence Engine options",
+        "title": "Presence Engine runtime options",
         "data": {
-          "comparison_mode": "Comparison mode",
-          "max_records": "Maximum evidence records",
-          "save_delay_seconds": "Persistence delay"
+          "comparison_mode": "Enable diagnostic snapshot sensor by default",
+          "save_delay_seconds": "State persistence debounce (seconds)"
         }
       }
     }
   },
   "entity": {
     "sensor": {
+      "presence": {
+        "name": "Presence"
+      },
       "snapshot": {
-        "name": "Snapshot"
+        "name": "Diagnostic snapshot"
       },
       "revision": {
         "name": "Revision"
       }
     },
     "binary_sensor": {
+      "home_occupied": {
+        "name": "Home occupied"
+      },
       "coverage_degraded": {
         "name": "Coverage degraded"
       }
     },
     "event": {
       "detection": {
-        "name": "Detection"
-      }
-    }
-  },
-  "selector": {
-    "choices": {
-      "options": {
-        "add": "Add this source",
-        "ignore": "Ignore this source",
-        "restore": "Offer again",
-        "later": "Review later",
-        "__add__": "Add new",
-        "__back__": "Back",
-        "any_detection": "Any detection",
-        "mapped_current_zone": "Mapped current zones only",
-        "person": "Person",
-        "animal": "Animal",
-        "device": "Device",
-        "unknown_living": "Unclassified presence",
-        "unknown": "Unknown",
-        "low": "Low",
-        "medium": "Medium",
-        "high": "High",
-        "auto": "Automatic",
-        "coverage": "Infrastructure",
-        "observation": "Observed target",
-        "frigate_events": "Frigate events",
-        "frigate_face": "Frigate face recognition",
-        "ptz_context": "PTZ context",
-        "bermuda_area": "Bermuda area",
-        "bermuda_signal": "BLE receiver signal (not presence)",
-        "wifi_tracker": "Wi-Fi device / AP attachment (not body location)",
-        "gps_tracker": "GPS device position (not a body's room)",
-        "independent": "Independent activity input",
-        "presence_derived": "Derived from presence / consumer automation",
-        "rssi": "RSSI",
-        "distance": "Filtered distance",
-        "distance_unfiltered": "Unfiltered distance",
-        "mtr_count": "Multizone radar",
-        "count": "Counter",
-        "binary_presence": "Binary presence",
-        "person_home": "Person at home",
-        "auxiliary_activity": "Light / media area activity (not presence)",
-        "source_health": "Infrastructure health"
+        "name": "Detection",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "person_arrived_home": "Person arrived home",
+              "person_moved_area": "Person moved area",
+              "person_left_home": "Person left home"
+            }
+          }
+        }
       }
     }
   }

@@ -1,0 +1,448 @@
+"""Stage 3: Identity home/away state machine and strict-hierarchy room resolver."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from ...domain.models import (
+    EvidenceKind,
+    HomeState,
+    NormalizedSignal,
+    PersonDecision,
+    PhysicalAreaState,
+    SignalTier,
+    Topology,
+)
+from ...domain.policies import EnginePolicies
+
+
+@dataclass
+class _PersonMemory:
+    """Minimal internal state remembered across evaluations for one person."""
+
+    is_home: bool = False
+    area_id: str | None = None
+    source_tier: str = "none"
+    is_virtual_hold: bool = False
+    last_confirmed_at: float | None = None
+    last_indoor_seen_at: float | None = None
+
+
+class IdentityLocationResolver:
+    """Resolves each person to a binary home state and at most one decided room."""
+
+    def __init__(self, topology: Topology, policies: EnginePolicies) -> None:
+        self._topology = topology
+        self._policies = policies
+        self._memory: dict[str, _PersonMemory] = {
+            pid: _PersonMemory() for pid in topology.known_people
+        }
+
+    def restore_memory(self, persisted: dict[str, dict[str, Any]]) -> None:
+        """Restore compact per-person continuity after Home Assistant restart."""
+        for pid, entry in persisted.items():
+            if not isinstance(entry, dict):
+                continue
+            mem = self._memory.setdefault(pid, _PersonMemory())
+            mem.is_home = bool(entry.get("is_home", False))
+            area = entry.get("area_id")
+            mem.area_id = area if area in self._topology.areas else None
+            mem.source_tier = str(entry.get("source_tier") or "none")
+            mem.is_virtual_hold = bool(entry.get("is_virtual_hold", False))
+            mem.last_confirmed_at = _as_float(entry.get("last_confirmed_at"))
+            mem.last_indoor_seen_at = _as_float(entry.get("last_indoor_seen_at"))
+
+    def dump_memory(self) -> dict[str, dict[str, Any]]:
+        """Serialize minimal semantic memory (~200 B per person)."""
+        return {
+            pid: {
+                "is_home": mem.is_home,
+                "area_id": mem.area_id,
+                "source_tier": mem.source_tier,
+                "is_virtual_hold": mem.is_virtual_hold,
+                "last_confirmed_at": mem.last_confirmed_at,
+                "last_indoor_seen_at": mem.last_indoor_seen_at,
+            }
+            for pid, mem in sorted(self._memory.items())
+        }
+
+    def resolve(
+        self,
+        signals: list[NormalizedSignal],
+        physical: dict[str, PhysicalAreaState],
+        now: float,
+    ) -> dict[str, PersonDecision]:
+        """Resolve all known people with strict hierarchy and immediate hold clearing."""
+        by_person = self._group_by_person(signals)
+        all_people = sorted(set(self._topology.known_people) | set(by_person.keys()))
+        for pid in all_people:
+            self._memory.setdefault(pid, _PersonMemory())
+
+        # Step 1: Decide binary home/away state for every person first.
+        home_flags: dict[str, bool] = {}
+        for pid in all_people:
+            home_flags[pid] = self._resolve_home_state(
+                self._memory[pid], by_person.get(pid, []), now
+            )
+
+        people_home_count = sum(1 for is_h in home_flags.values() if is_h)
+
+        # Step 2: Decide at most ONE room per home person using strict hierarchy.
+        decisions: dict[str, PersonDecision] = {}
+        for pid in all_people:
+            decisions[pid] = self._resolve_person_room(
+                person_id=pid,
+                is_home=home_flags[pid],
+                person_signals=by_person.get(pid, []),
+                physical=physical,
+                is_sole_home_person=(people_home_count == 1 and home_flags[pid]),
+                now=now,
+            )
+        return decisions
+
+    def next_deadline(self, now: float) -> float | None:
+        """Return the earliest future virtual-hold or away-grace deadline, if any."""
+        deadlines: list[float] = []
+        for mem in self._memory.values():
+            if not mem.is_home:
+                continue
+            if mem.is_virtual_hold and mem.last_confirmed_at is not None:
+                hold_exp = mem.last_confirmed_at + self._policies.virtual_hold_ttl_s
+                if hold_exp > now:
+                    deadlines.append(hold_exp)
+            if mem.last_indoor_seen_at is not None:
+                away_exp = mem.last_indoor_seen_at + self._policies.away_grace_ttl_s
+                if away_exp > now:
+                    deadlines.append(away_exp)
+        return min(deadlines) if deadlines else None
+
+    def _group_by_person(
+        self, signals: list[NormalizedSignal]
+    ) -> dict[str, list[NormalizedSignal]]:
+        grouped: dict[str, list[NormalizedSignal]] = {}
+        for sig in signals:
+            if sig.person_id:
+                grouped.setdefault(sig.person_id, []).append(sig)
+        return grouped
+
+    def _resolve_home_state(
+        self,
+        mem: _PersonMemory,
+        person_signals: list[NormalizedSignal],
+        now: float,
+    ) -> bool:
+        has_indoor = any(
+            s.is_active and s.tier in (SignalTier.FACE, SignalTier.BLE, SignalTier.WIFI)
+            for s in person_signals
+        )
+        has_home_scope = any(
+            s.is_active and s.tier == SignalTier.HOME_SCOPE for s in person_signals
+        )
+        has_explicit_away = any(
+            (not s.is_active) and s.kind == EvidenceKind.PERSON_HOME
+            for s in person_signals
+        )
+
+        if has_indoor:
+            mem.is_home = True
+            mem.last_indoor_seen_at = now
+            return True
+        if has_home_scope:
+            mem.is_home = True
+            return True
+
+        # Never drop HOME -> AWAY during a brief indoor room transition.
+        if mem.is_home and mem.last_indoor_seen_at is not None:
+            since_indoor = now - mem.last_indoor_seen_at
+            if not has_explicit_away and since_indoor <= self._policies.away_grace_ttl_s:
+                return True
+            if has_explicit_away and since_indoor <= self._policies.ble_unknown_debounce_s:
+                return True
+
+        mem.is_home = False
+        mem.area_id = None
+        mem.is_virtual_hold = False
+        mem.source_tier = "none"
+        return False
+
+    def _resolve_person_room(
+        self,
+        person_id: str,
+        is_home: bool,
+        person_signals: list[NormalizedSignal],
+        physical: dict[str, PhysicalAreaState],
+        is_sole_home_person: bool,
+        now: float,
+    ) -> PersonDecision:
+        mem = self._memory[person_id]
+        if not is_home:
+            return PersonDecision(
+                person_id=person_id,
+                is_home=False,
+                area_id=None,
+                floor_id=None,
+                state=HomeState.AWAY.value,
+                source_tier="none",
+                is_virtual_hold=False,
+                last_confirmed_at=mem.last_confirmed_at,
+                internal_score=0.0,
+                candidate_scores={},
+                decision_reason="away",
+            )
+
+        scores, tiers = self._score_candidates(
+            mem, person_signals, physical, is_sole_home_person, now
+        )
+        return self._decide_from_scores(person_id, mem, scores, tiers, now)
+
+    def _score_candidates(
+        self,
+        mem: _PersonMemory,
+        person_signals: list[NormalizedSignal],
+        physical: dict[str, PhysicalAreaState],
+        is_sole_home_person: bool,
+        now: float,
+    ) -> tuple[dict[str, float], dict[str, str]]:
+        scores: dict[str, float] = {}
+        tiers: dict[str, str] = {}
+
+        # Tier 1: Direct Face Recognition (highest authority).
+        face_sigs = [
+            s for s in person_signals
+            if s.is_active and s.kind == EvidenceKind.FACE_RECOGNITION and s.area_id in self._topology.areas
+        ]
+        if face_sigs:
+            best_face = max(face_sigs, key=lambda s: (s.confidence, s.observed_at))
+            assert best_face.area_id is not None
+            scores[best_face.area_id] = round(self._policies.face_score * best_face.confidence, 3)
+            tiers[best_face.area_id] = "face"
+            return scores, tiers
+
+        # Tier 2 + 3: Bermuda BLE fused with Physical Radar/Camera confirmation & veto.
+        ble_area_sig = self._best_ble_area(person_signals)
+        ble_dist_by_area = self._best_ble_distances(person_signals)
+        has_ble = ble_area_sig is not None or bool(ble_dist_by_area)
+
+        if ble_area_sig is not None and ble_area_sig.area_id is not None:
+            scores[ble_area_sig.area_id] = self._policies.ble_area_score
+            tiers[ble_area_sig.area_id] = "ble"
+
+        for area_id, dist_m in ble_dist_by_area.items():
+            dist_score = self._distance_to_score(dist_m)
+            if area_id in scores:
+                scores[area_id] = min(0.86, scores[area_id] + dist_score * 0.15)
+            elif ble_area_sig is None:
+                scores[area_id] = dist_score
+                tiers[area_id] = "ble"
+
+        # Apply physical radar/camera confirmation & empty-room veto.
+        self._apply_physical_fusion(
+            mem, scores, tiers, physical, ble_area_sig, is_sole_home_person, now
+        )
+
+        # Tier 4: Wi-Fi AP fallback ONLY when no Face, BLE, or physical-handoff candidate exists!
+        if not has_ble and not scores:
+            wifi_sigs = [
+                s for s in person_signals
+                if s.is_active and s.kind == EvidenceKind.WIFI_AP and s.area_id in self._topology.areas
+            ]
+            if wifi_sigs:
+                latest_wifi = max(wifi_sigs, key=lambda s: s.observed_at)
+                assert latest_wifi.area_id is not None
+                scores[latest_wifi.area_id] = self._policies.wifi_fallback_score
+                tiers[latest_wifi.area_id] = "wifi"
+
+        return scores, tiers
+
+    def _apply_physical_fusion(
+        self,
+        mem: _PersonMemory,
+        scores: dict[str, float],
+        tiers: dict[str, str],
+        physical: dict[str, PhysicalAreaState],
+        ble_area_sig: NormalizedSignal | None,
+        is_sole_home_person: bool,
+        now: float,
+    ) -> None:
+        phys_occupied_ids = [aid for aid, p in physical.items() if p.is_occupied]
+        any_physical_active = bool(phys_occupied_ids)
+        ble_area_id = ble_area_sig.area_id if ble_area_sig else None
+        ble_floor = self._topology.floor_of(ble_area_id)
+        prev_area = mem.area_id
+
+        # Boost physically confirmed candidates; veto radar-monitored empty rooms when another room is active.
+        for area_id in list(scores.keys()):
+            phys = physical.get(area_id)
+            if phys is None:
+                continue
+            if phys.is_occupied:
+                scores[area_id] = min(0.98, scores[area_id] + self._policies.physical_confirm_bonus)
+                tiers[area_id] = "physical_ble"
+            elif (
+                area_id in self._topology.radar_monitored_areas
+                and any_physical_active
+                and not self._was_recently_active(phys, now)
+            ):
+                scores[area_id] = max(0.0, scores[area_id] - self._policies.physical_empty_veto)
+
+        # Resolve physical-only areas (e.g. Dining Room with no BLE proxy) & sub-second radar handoff.
+        for area_id, phys in physical.items():
+            if not phys.is_occupied:
+                continue
+            same_floor_as_ble = ble_floor is not None and phys.floor_id == ble_floor
+            adj_to_ble = self._topology.are_adjacent(area_id, ble_area_id)
+            adj_to_prev = self._topology.are_adjacent(area_id, prev_area)
+            ble_room_phys_empty = (
+                ble_area_id is not None
+                and ble_area_id in self._topology.radar_monitored_areas
+                and not physical[ble_area_id].is_occupied
+            )
+            sole_phys_override = (
+                is_sole_home_person
+                and ble_room_phys_empty
+                and len(phys_occupied_ids) == 1
+            )
+            eligible_handoff = (
+                (same_floor_as_ble and adj_to_ble and ble_room_phys_empty)
+                or (is_sole_home_person and adj_to_prev and ble_room_phys_empty)
+                or (is_sole_home_person and ble_area_id is None)
+                or sole_phys_override
+            )
+            if eligible_handoff and scores.get(area_id, 0.0) < self._policies.physical_handoff_score:
+                scores[area_id] = self._policies.physical_handoff_score
+                tiers[area_id] = "physical"
+
+    def _decide_from_scores(
+        self,
+        person_id: str,
+        mem: _PersonMemory,
+        scores: dict[str, float],
+        tiers: dict[str, str],
+        now: float,
+    ) -> PersonDecision:
+        rounded = {aid: round(val, 3) for aid, val in scores.items()}
+        viable = {aid: val for aid, val in scores.items() if val >= self._policies.min_room_score}
+
+        if viable:
+            best_area, best_score = max(viable.items(), key=lambda kv: kv[1])
+            chosen_area = best_area
+            chosen_score = best_score
+            reason = f"selected_{tiers.get(best_area, 'signal')}"
+
+            # Apply gentle hysteresis ONLY when switching away from an actively confirmed room.
+            # Direct face recognition always wins immediately; virtual holds clear immediately.
+            if (
+                mem.area_id is not None
+                and mem.area_id != best_area
+                and not mem.is_virtual_hold
+                and mem.area_id in viable
+                and tiers.get(best_area) != "face"
+                and (best_score - viable[mem.area_id]) < self._policies.switch_hysteresis
+            ):
+                chosen_area = mem.area_id
+                chosen_score = viable[mem.area_id]
+                reason = "hysteresis_retained"
+            elif mem.area_id is not None and mem.area_id != best_area and mem.is_virtual_hold:
+                reason = f"virtual_hold_cleared_by_{tiers.get(best_area, 'signal')}"
+
+            mem.area_id = chosen_area
+            mem.source_tier = tiers.get(chosen_area, "ble")
+            mem.is_virtual_hold = False
+            mem.last_confirmed_at = now
+            return PersonDecision(
+                person_id=person_id,
+                is_home=True,
+                area_id=chosen_area,
+                floor_id=self._topology.floor_of(chosen_area),
+                state=chosen_area,
+                source_tier=mem.source_tier,
+                is_virtual_hold=False,
+                last_confirmed_at=now,
+                internal_score=round(chosen_score, 3),
+                candidate_scores=rounded,
+                decision_reason=reason,
+            )
+
+        # No active room signal: apply bounded Virtual Hold if recently confirmed.
+        if (
+            mem.area_id is not None
+            and mem.last_confirmed_at is not None
+            and (now - mem.last_confirmed_at) <= self._policies.virtual_hold_ttl_s
+        ):
+            mem.is_virtual_hold = True
+            return PersonDecision(
+                person_id=person_id,
+                is_home=True,
+                area_id=mem.area_id,
+                floor_id=self._topology.floor_of(mem.area_id),
+                state=mem.area_id,
+                source_tier=mem.source_tier,
+                is_virtual_hold=True,
+                last_confirmed_at=mem.last_confirmed_at,
+                internal_score=0.25,
+                candidate_scores=rounded,
+                decision_reason="virtual_hold",
+            )
+
+        # Still HOME, but no room currently known.
+        mem.area_id = None
+        mem.is_virtual_hold = False
+        mem.source_tier = "home_scope"
+        return PersonDecision(
+            person_id=person_id,
+            is_home=True,
+            area_id=None,
+            floor_id=None,
+            state=HomeState.HOME.value,
+            source_tier="home_scope",
+            is_virtual_hold=False,
+            last_confirmed_at=mem.last_confirmed_at,
+            internal_score=0.1,
+            candidate_scores=rounded,
+            decision_reason="home_no_area",
+        )
+
+    def _best_ble_area(self, person_signals: list[NormalizedSignal]) -> NormalizedSignal | None:
+        candidates = [
+            s for s in person_signals
+            if s.is_active and s.kind == EvidenceKind.BERMUDA_AREA and s.area_id in self._topology.areas
+        ]
+        if not candidates:
+            return None
+        # Prefer fresh (non-debounced) over debounced, then most recent.
+        return max(
+            candidates,
+            key=lambda s: (0 if s.metadata.get("debounced") else 1, s.observed_at),
+        )
+
+    def _best_ble_distances(self, person_signals: list[NormalizedSignal]) -> dict[str, float]:
+        best: dict[str, float] = {}
+        for sig in person_signals:
+            if (
+                not sig.is_active
+                or sig.kind != EvidenceKind.BERMUDA_DISTANCE
+                or sig.area_id not in self._topology.areas
+                or sig.distance_m is None
+                or sig.distance_m <= 0.0
+                or sig.distance_m > self._policies.ble_distance_max_m
+            ):
+                continue
+            prev = best.get(sig.area_id)
+            if prev is None or sig.distance_m < prev:
+                best[sig.area_id] = sig.distance_m
+        return best
+
+    def _distance_to_score(self, distance_m: float) -> float:
+        max_m = max(1.0, self._policies.ble_distance_max_m)
+        ratio = max(0.0, min(1.0, 1.0 - (distance_m / max_m)))
+        return self._policies.ble_distance_max_score * ratio
+
+    def _was_recently_active(self, phys: PhysicalAreaState, now: float) -> bool:
+        return phys.last_active_at is not None and (now - phys.last_active_at) <= self._policies.physical_recent_s
+
+
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None

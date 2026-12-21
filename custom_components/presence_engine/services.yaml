@@ -1,13 +1,7 @@
 get_snapshot:
   name: Get presence snapshot
-  description: Returns one coherent revision of the current presence result.
+  description: Returns the complete diagnostic snapshot of the current Presence Engine revision.
   fields:
-    include_signal_samples:
-      name: Include BLE signal samples
-      description: Optional bounded device/receiver history. Signals do not prove owner location or movement.
-      required: false
-      selector:
-        boolean:
     config_entry_id:
       name: Config entry
       description: Optional Presence Engine config entry ID.
@@ -17,7 +11,7 @@ get_snapshot:
           integration: presence_engine
 get_detection:
   name: Get detection
-  description: Returns the latest revision of one detection event.
+  description: Returns a recent semantic presence detection event by its identifier.
   fields:
     config_entry_id:
       name: Config entry
@@ -28,7 +22,7 @@ get_detection:
           integration: presence_engine
     detection_id:
       name: Detection ID
-      description: Native stable event identifier.
+      description: Stable semantic detection identifier.
       required: true
       selector:
         text:
