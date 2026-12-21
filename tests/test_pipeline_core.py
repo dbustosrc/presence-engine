@@ -467,6 +467,47 @@ class PipelineCoreTests(unittest.TestCase):
         self.assertEqual(moved.snapshot.areas["office"].unidentified_count, 1)
         self.assertEqual(moved.snapshot.total_count, 2)
 
+    def test_late_face_from_previous_room_never_overwrites_newer_ble_location(self) -> None:
+        # David walks from kitchen (camera detected at t=101) into living_room (BLE at t=103).
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="kitchen", person="david", now=100.0),
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="kitchen", count=1, now=100.0),
+            ],
+            100.0,
+        )
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="kitchen", count=0, now=102.0),
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="living_room", person="david", now=103.0),
+            ],
+            103.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "living_room")
+
+        # Late face recognition from kitchen arrives at t=105, but its detection time was t=101 (< 103).
+        late_face = self.engine.ingest_and_evaluate(
+            [
+                _sig(
+                    "face:david",
+                    SignalTier.FACE,
+                    EvidenceKind.FACE_RECOGNITION,
+                    area="kitchen",
+                    person="david",
+                    confidence=0.97,
+                    now=101.0,
+                    expires_at=146.0,
+                    metadata={"event_id": "100.0-abc", "recognized_at": 105.0, "track_ended": True},
+                )
+            ],
+            105.0,
+        )
+        # Must NOT overwrite living_room with kitchen!
+        self.assertEqual(late_face.snapshot.people["david"].state, "living_room")
+        self.assertFalse(late_face.semantic_changed)
+        self.assertEqual(late_face.snapshot.total_count, 1)
+        self.assertEqual(late_face.snapshot.occupied_areas, ("living_room",))
+
 
 if __name__ == "__main__":
     unittest.main()

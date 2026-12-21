@@ -29,6 +29,7 @@ class _PersonMemory:
     source_tier: str = "none"
     is_virtual_hold: bool = False
     last_confirmed_at: float | None = None
+    area_entered_at: float | None = None
     last_indoor_seen_at: float | None = None
     away_deadline_at: float | None = None
     departed_at: float | None = None
@@ -238,6 +239,7 @@ class IdentityLocationResolver:
             mem.departed_at = now
         mem.is_home = False
         mem.area_id = None
+        mem.area_entered_at = None
         mem.is_virtual_hold = False
         mem.source_tier = "none"
         mem.away_deadline_at = None
@@ -364,23 +366,53 @@ class IdentityLocationResolver:
             return None
 
         face_area = best_face.area_id
+        face_ts = best_face.observed_at
+
+        # Causal non-regression: a late-arriving face recognition whose camera detection time
+        # predates our confirmed entry into another room must never rewind location backwards.
+        if (
+            mem.area_id is not None
+            and mem.area_id != face_area
+            and not mem.is_virtual_hold
+            and mem.area_entered_at is not None
+            and mem.area_entered_at > face_ts
+        ):
+            mem.invalidated_face_at = max(mem.invalidated_face_at or 0.0, face_ts)
+            return None
+
         face_phys_occupied = self._is_physically_confirmed(face_area, physical)
+        other_ble_after_face = (
+            ble_area_sig is not None
+            and not ble_area_sig.metadata.get("debounced")
+            and ble_area_sig.area_id is not None
+            and ble_area_sig.area_id != face_area
+            and ble_area_sig.observed_at > face_ts
+        )
+        if other_ble_after_face:
+            assert ble_area_sig is not None and ble_area_sig.area_id is not None
+            target_confirmed = self._is_physically_confirmed(ble_area_sig.area_id, physical)
+            track_ended = bool(best_face.metadata.get("track_ended"))
+            if (not face_phys_occupied) or target_confirmed or track_ended:
+                mem.invalidated_face_at = max(mem.invalidated_face_at or 0.0, face_ts)
+                return None
+
         if not face_phys_occupied:
             other_phys_active = any(
                 aid != face_area and self._is_physically_confirmed(aid, physical)
                 for aid in physical
             )
-            other_ble_after_face = (
-                ble_area_sig is not None
-                and not ble_area_sig.metadata.get("debounced")
-                and ble_area_sig.area_id != face_area
-                and ble_area_sig.observed_at > best_face.observed_at
-            )
-            if other_phys_active or other_ble_after_face:
-                if (now - best_face.observed_at) > _FACE_MIN_LOCK_S:
-                    mem.invalidated_face_at = best_face.observed_at
+            if other_phys_active:
+                other_phys_newer = any(
+                    aid != face_area
+                    and self._is_physically_confirmed(aid, physical)
+                    and physical[aid].last_active_at is not None
+                    and physical[aid].last_active_at > face_ts
+                    for aid in physical
+                )
+                if other_phys_newer or (now - face_ts) > _FACE_MIN_LOCK_S:
+                    mem.invalidated_face_at = max(mem.invalidated_face_at or 0.0, face_ts)
                     return None
-                mem.face_recheck_deadline_at = best_face.observed_at + _FACE_MIN_LOCK_S
+                mem.face_recheck_deadline_at = face_ts + _FACE_MIN_LOCK_S
 
         return face_area, round(self._policies.face_score * best_face.confidence, 3)
 
@@ -528,9 +560,10 @@ class IdentityLocationResolver:
             elif mem.area_id is not None and mem.area_id != best_area and mem.is_virtual_hold:
                 reason = f"virtual_hold_cleared_by_{tiers.get(best_area, 'signal')}"
 
-            if chosen_area != mem.area_id:
+            if chosen_area != mem.area_id or mem.area_entered_at is None:
                 mem.ble_challenger_area = None
                 mem.ble_challenger_since = None
+                mem.area_entered_at = now
             mem.area_id = chosen_area
             mem.source_tier = tiers.get(chosen_area, "ble")
             mem.is_virtual_hold = False
@@ -572,6 +605,7 @@ class IdentityLocationResolver:
 
         # Still HOME, but no room currently known.
         mem.area_id = None
+        mem.area_entered_at = None
         mem.is_virtual_hold = False
         mem.source_tier = "home_scope"
         return PersonDecision(

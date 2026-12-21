@@ -200,6 +200,93 @@ class AdaptersAndPresenterTests(unittest.TestCase):
         self.assertEqual(high[0].person_id, "david_bustos")
         self.assertEqual(high[0].area_id, "kitchen")
 
+    def test_frigate_face_correlates_detection_timestamp_and_area_from_frigate_event(self) -> None:
+        ev_adapter = self.factory.get("frigate_events")
+        face_adapter = self.factory.get("frigate_face")
+        assert ev_adapter is not None and face_adapter is not None
+        ev_src = next(s for s in self.loaded.enabled_sources if s["source_id"] == "frigate_events")
+        face_src = next(s for s in self.loaded.enabled_sources if s["source_id"] == "frigate_faces")
+
+        # Non-face tracked_object_update messages are ignored cleanly.
+        non_face = face_adapter.parse_mqtt_message(
+            face_src,
+            "frigate/tracked_object_update",
+            {"type": "description", "camera": "first-floor_camera", "name": "David Bustos", "score": 0.99},
+            1000.0,
+        )
+        self.assertEqual(non_face, [])
+
+        # Frigate detects person in kitchen at frame_time=1001.0 (event ends at 1002.0).
+        ev_adapter.parse_mqtt_message(
+            ev_src,
+            "frigate/events",
+            {
+                "type": "new",
+                "after": {
+                    "id": "1000.0-abc",
+                    "camera": "first-floor_camera",
+                    "label": "person",
+                    "start_time": 1000.0,
+                    "frame_time": 1001.0,
+                    "current_zones": ["kitchen"],
+                },
+            },
+            1001.2,
+        )
+        ev_adapter.parse_mqtt_message(
+            ev_src,
+            "frigate/events",
+            {
+                "type": "end",
+                "after": {
+                    "id": "1000.0-abc",
+                    "camera": "first-floor_camera",
+                    "label": "person",
+                    "start_time": 1000.0,
+                    "frame_time": 1001.0,
+                    "end_time": 1002.0,
+                    "current_zones": [],
+                },
+            },
+            1002.1,
+        )
+
+        # Late highres face recognition arrives at t=1006.0 with recognized_at timestamp and NO zones.
+        face_sigs = face_adapter.parse_mqtt_message(
+            face_src,
+            "presence_engine/frigate_face/highres",
+            {
+                "type": "face",
+                "id": "1000.0-abc",
+                "camera": "first-floor_camera",
+                "timestamp": 1005.8,
+                "name": "David Bustos",
+                "score": 0.96,
+            },
+            1006.0,
+        )
+        self.assertEqual(len(face_sigs), 1)
+        self.assertEqual(face_sigs[0].area_id, "kitchen")
+        self.assertEqual(face_sigs[0].observed_at, 1001.0)
+        self.assertEqual(face_sigs[0].expires_at, 1001.0 + self.policies.face_hold_s)
+        self.assertTrue(face_sigs[0].metadata["track_ended"])
+
+        # Already expired on arrival (arrives > face_hold_s after detection) -> discarded.
+        too_late = face_adapter.parse_mqtt_message(
+            face_src,
+            "presence_engine/frigate_face/highres",
+            {
+                "type": "face",
+                "id": "1000.0-abc",
+                "camera": "first-floor_camera",
+                "timestamp": 1060.0,
+                "name": "David Bustos",
+                "score": 0.96,
+            },
+            1060.0,
+        )
+        self.assertEqual(too_late, [])
+
     def test_person_home_keeps_phone_gps_and_ignores_legacy_indoor_loop(self) -> None:
         person_adapter = self.factory.get("person_home")
         assert person_adapter is not None

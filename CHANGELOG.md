@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 1.1.2 — Marca temporal causal de detección facial (sin regresión por rostros tardíos)
+
+- **Correlación por `id` contra `frigate/events` en `FrigateFaceAdapter`:** guarda una caché acotada (`256` eventos) con `start_time`, `frame_time`, `end_time` y área resuelta por zonas. Al llegar un reconocimiento facial en `frigate/tracked_object_update` o `presence_engine/frigate_face/highres`, utiliza la **marca temporal real de detección** (no la hora tardía de reconocimiento o llegada MQTT), recupera las zonas del evento aunque el payload facial no las incluya, filtra mensajes `type != "face"` y descarta de inmediato eventos ya caducados.
+- **No-regresión temporal causal en `IdentityLocationResolver`:** si una persona pasa de `kitchen` a `living_room` y el reconocimiento facial de `kitchen` llega después de que BLE/radar ya la ubicó en `living_room`, se compara la marca temporal de detección (`detection_ts`) contra la entrada/evidencia actual (`area_entered_at` y `ble.observed_at`) y se descarta al instante (`0 s`) sin sobrescribir `living_room`.
+
 ## 1.1.1 — Invalidación física de rostro y protección de habitación con radar activo
 
 - **Invalidación física inmediata del anclaje facial (`face_hold_s`):** un reconocimiento facial previo ya no congela a la persona en la habitación original si han pasado más de `5 s`, el radar/cámara de esa habitación confirma vacío físico y existen señales físicas o BLE más recientes en otra habitación (eliminando retenciones fantasmas y duplicados `cnt = 2` en recorridos de regreso).
