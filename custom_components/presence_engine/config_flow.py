@@ -45,17 +45,19 @@ from .infrastructure.config_draft import (
 
 
 def _select(options: list[Any], *, multiple: bool = False, custom: bool = False) -> Any:
-    return selector(
-        {
-            "select": {
-                "options": options,
-                "multiple": multiple,
-                "custom_value": custom,
-                "mode": "dropdown",
-                "translation_key": "choices",
-            }
-        }
-    )
+    opts = list(options)
+    use_dicts = any(isinstance(v, dict) for v in opts)
+    if use_dicts:
+        opts = [v if isinstance(v, dict) else {"value": str(v), "label": str(v)} for v in opts]
+    cfg: dict[str, Any] = {
+        "options": opts,
+        "multiple": multiple,
+        "custom_value": custom,
+        "mode": "dropdown",
+    }
+    if not use_dicts:
+        cfg["translation_key"] = "choices"
+    return selector({"select": cfg})
 
 
 def _kv_selector(value_selector: dict[str, Any]) -> Any:
@@ -571,8 +573,13 @@ class PresenceEngineConfigFlow(ConfigFlow, domain=DOMAIN):
             data={CONF_CONFIGURATION: self._draft.data},
         )
 
-    def _nav_choices(self) -> list[str]:
-        return ["__add__", "__back__"]
+    def _nav_choices(self) -> list[dict[str, str]]:
+        lang = str(getattr(getattr(self, "hass", None), "config", None) and getattr(self.hass.config, "language", "en") or "en")
+        is_es = lang.lower().startswith("es")
+        return [
+            {"value": "__add__", "label": "Agregar nuevo" if is_es else "Add new"},
+            {"value": "__back__", "label": "Volver al menú" if is_es else "Back to menu"},
+        ]
 
     def _area_choices(self) -> list[dict[str, str]]:
         registry = ar.async_get(self.hass) if getattr(self, "hass", None) else None
