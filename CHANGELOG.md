@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 1.1.5 — Prioridad de retención sobre Wi-Fi AP estático y estabilidad ante doble radar activo
+
+- **Protección de habitaciones confirmadas frente a Wi-Fi AP de respaldo:** `IdentityLocationResolver` ya no permite que un AP Wi-Fi (Tier 4, p. ej. `Hallway`) desplace una habitación confirmada por BLE/físico (`master_bedroom`, `guest_bedroom` o cualquier cuarto dentro de `virtual_hold`) cuando BLE hace una pausa > `12 s`. Wi-Fi sigue operando al 100 % para personas sin BLE o sin habitación confirmada previa.
+- **Estabilidad ante doble ocupación física simultánea (`8 s`):** cuando tanto el radar del cuarto actual (p. ej. `kitchen`) como el radar de un cuarto adyacente (p. ej. `living_room` ocupado por una mascota o segunda persona) están activos a la vez, se exigen `8 s` continuos de BLE en el cuarto destino antes de cambiar, eliminando oscilaciones rápidas `kitchen ↔ living_room` mientras se conserva el cambio instantáneo (`0 s`) apenas el radar del cuarto actual queda vacío.
+
 ## 1.1.4 — Continuidad de dormitorios sin sensores físicos sin saltos a `home`/`away`
 
 - **Conservación de `last_area_id` ante expiración de `virtual_hold` y TTL de GPS:** `IdentityLocationResolver` mantiene la última habitación conocida mientras la persona sigue en casa (solo se limpia al salir realmente a `away`), evitando que el vencimiento de un GPS estático (`900 s`) dispare un falso estado `away` tras expirar `virtual_hold`.

@@ -586,6 +586,62 @@ class PipelineCoreTests(unittest.TestCase):
         )
         self.assertEqual(hall.snapshot.people["david"].state, "hallway")
 
+    def test_wifi_fallback_does_not_displace_master_bedroom_during_ble_sleep(self) -> None:
+        # David is in master_bedroom via BLE while phone is attached to Hallway Wi-Fi AP.
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="master_bedroom", person="david", now=100.0),
+                _sig("wifi:david", SignalTier.WIFI, EvidenceKind.WIFI_AP, area="hallway", person="david", now=100.0),
+            ],
+            100.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "master_bedroom")
+
+        # BLE sleeps (unknown) for 30s (> 12s debounce), while Hallway Wi-Fi stays connected.
+        self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, active=False, area=None, person="david", now=110.0)],
+            110.0,
+        )
+        after_debounce = self.engine.evaluate(140.0)
+        self.assertEqual(after_debounce.snapshot.people["david"].state, "master_bedroom")
+        self.assertTrue(after_debounce.snapshot.people["david"].is_virtual_hold)
+
+    def test_dual_radar_active_requires_sustained_ble_dwell_to_prevent_ping_pong(self) -> None:
+        # David in kitchen (radar ON), dog/second person triggers living_room radar simultaneously.
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="kitchen", person="david", now=100.0),
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="kitchen", count=1, now=100.0),
+                _sig("radar:living", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="living_room", count=1, now=105.0),
+            ],
+            105.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "kitchen")
+
+        # Brief 5s BLE flip to living_room while kitchen radar stays ON -> stays kitchen!
+        flip = self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="living_room", person="david", now=106.0)],
+            106.0,
+        )
+        self.assertEqual(flip.snapshot.people["david"].state, "kitchen")
+        self.assertEqual(self.engine.evaluate(111.0).snapshot.people["david"].state, "kitchen")
+
+        # After 8s steady BLE in living_room (real move while guest/dog remains in kitchen) -> moves!
+        moved = self.engine.evaluate(114.5)
+        self.assertEqual(moved.snapshot.people["david"].state, "living_room")
+
+        # If kitchen radar turns OFF immediately on real exit, transition happens in 0s.
+        self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="kitchen", person="david", now=120.0)],
+            120.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "living_room")
+        instant = self.engine.ingest_and_evaluate(
+            [_sig("radar:living", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="living_room", count=0, now=121.0)],
+            121.0,
+        )
+        self.assertEqual(instant.snapshot.people["david"].state, "kitchen")
+
 
 if __name__ == "__main__":
     unittest.main()

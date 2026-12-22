@@ -18,6 +18,7 @@ from ...domain.policies import EnginePolicies
 
 
 _FACE_MIN_LOCK_S = 5.0
+_DUAL_PHYSICAL_DWELL_S = 8.0
 
 
 @dataclass
@@ -36,6 +37,7 @@ class _PersonMemory:
     departed_at: float | None = None
     ble_challenger_area: str | None = None
     ble_challenger_since: float | None = None
+    ble_challenger_deadline_at: float | None = None
     invalidated_face_at: float | None = None
     face_recheck_deadline_at: float | None = None
 
@@ -133,10 +135,8 @@ class IdentityLocationResolver:
                     deadlines.append(hold_exp)
             if mem.away_deadline_at is not None and mem.away_deadline_at > now:
                 deadlines.append(mem.away_deadline_at)
-            if mem.ble_challenger_area is not None and mem.ble_challenger_since is not None:
-                challenger_exp = mem.ble_challenger_since + self._policies.ble_unknown_debounce_s
-                if challenger_exp > now:
-                    deadlines.append(challenger_exp)
+            if mem.ble_challenger_deadline_at is not None and mem.ble_challenger_deadline_at > now:
+                deadlines.append(mem.ble_challenger_deadline_at)
             if mem.face_recheck_deadline_at is not None and mem.face_recheck_deadline_at > now:
                 deadlines.append(mem.face_recheck_deadline_at)
         return min(deadlines) if deadlines else None
@@ -257,6 +257,7 @@ class IdentityLocationResolver:
         mem.away_deadline_at = None
         mem.ble_challenger_area = None
         mem.ble_challenger_since = None
+        mem.ble_challenger_deadline_at = None
         mem.face_recheck_deadline_at = None
         return False
 
@@ -308,6 +309,7 @@ class IdentityLocationResolver:
             face_area, face_score = face_winner
             mem.ble_challenger_area = None
             mem.ble_challenger_since = None
+            mem.ble_challenger_deadline_at = None
             scores[face_area] = face_score
             tiers[face_area] = "face"
             return scores, tiers
@@ -337,8 +339,14 @@ class IdentityLocationResolver:
         # against phone-off silence and brief uncorroborated BLE blips into other rooms.
         self._apply_physical_continuity(mem, scores, tiers, physical, ble_area_sig, now)
 
-        # Tier 4: Wi-Fi AP fallback ONLY when no Face, BLE, or physical-handoff candidate exists!
-        if not has_ble and not scores:
+        # Tier 4: Wi-Fi AP fallback ONLY when no Face, BLE, or physical-handoff candidate exists,
+        # and NEVER displace a higher-tier room while its hold (or unmonitored room hold) is valid.
+        can_use_wifi = (
+            mem.area_id is None
+            or mem.source_tier == "wifi"
+            or not self._can_hold_current_room(mem, now)
+        )
+        if not has_ble and not scores and can_use_wifi:
             wifi_sigs = [
                 s for s in person_signals
                 if s.is_active and s.kind == EvidenceKind.WIFI_AP and s.area_id in self._topology.areas
@@ -437,11 +445,12 @@ class IdentityLocationResolver:
         ble_area_sig: NormalizedSignal | None,
         now: float,
     ) -> None:
-        """Protect confirmed room against brief uncorroborated or empty-radar BLE blips."""
+        """Protect confirmed room against brief uncorroborated, empty-radar, or dual-radar blips."""
         cur_area = mem.area_id
         if cur_area is None:
             mem.ble_challenger_area = None
             mem.ble_challenger_since = None
+            mem.ble_challenger_deadline_at = None
             return
 
         cur_phys_active = self._is_physically_confirmed(cur_area, physical)
@@ -452,34 +461,60 @@ class IdentityLocationResolver:
             and mem.ble_challenger_area == ble_area
             and mem.ble_challenger_since is not None
         )
+        ble_target_phys_active = (
+            ble_area is not None
+            and ble_area != cur_area
+            and self._is_physically_confirmed(ble_area, physical)
+        )
         ble_target_empty_radar = (
             not mem.is_virtual_hold
             and ble_area is not None
             and ble_area != cur_area
             and ble_area in self._topology.radar_monitored_areas
-            and not self._is_physically_confirmed(ble_area, physical)
+            and not ble_target_phys_active
             and (cur_is_unmonitored or already_rejected_challenger)
         )
 
         if not cur_phys_active and not ble_target_empty_radar:
             mem.ble_challenger_area = None
             mem.ble_challenger_since = None
+            mem.ble_challenger_deadline_at = None
             return
+
+        dual_physical = cur_phys_active and ble_target_phys_active
+        dwell_s = _DUAL_PHYSICAL_DWELL_S if dual_physical else self._policies.ble_unknown_debounce_s
 
         if ble_area is not None and ble_area != cur_area:
             if mem.ble_challenger_area != ble_area:
                 mem.ble_challenger_area = ble_area
                 mem.ble_challenger_since = now
             assert mem.ble_challenger_since is not None
-            if (now - mem.ble_challenger_since) >= self._policies.ble_unknown_debounce_s:
+            deadline = mem.ble_challenger_since + dwell_s
+            if now >= deadline:
+                mem.ble_challenger_deadline_at = None
                 return
+            mem.ble_challenger_deadline_at = deadline
         else:
             mem.ble_challenger_area = None
             mem.ble_challenger_since = None
+            mem.ble_challenger_deadline_at = None
 
-        if scores.get(cur_area, 0.0) < self._policies.physical_handoff_score:
-            scores[cur_area] = self._policies.physical_handoff_score
+        target_score = (
+            max(self._policies.physical_handoff_score, scores.get(ble_area, 0.0))
+            if dual_physical and ble_area is not None
+            else self._policies.physical_handoff_score
+        )
+        if scores.get(cur_area, 0.0) < target_score:
+            scores[cur_area] = target_score
             tiers[cur_area] = "physical_hold"
+
+    def _can_hold_current_room(self, mem: _PersonMemory, now: float) -> bool:
+        """Return whether the current room is still protected by virtual or unmonitored hold."""
+        if mem.area_id is None or mem.last_confirmed_at is None:
+            return False
+        if not self._topology.is_physically_monitored(mem.area_id):
+            return True
+        return (now - mem.last_confirmed_at) <= self._policies.virtual_hold_ttl_s
 
     def _is_physically_confirmed(
         self, area_id: str, physical: dict[str, PhysicalAreaState]
@@ -596,6 +631,7 @@ class IdentityLocationResolver:
             if chosen_area != mem.area_id or mem.area_entered_at is None:
                 mem.ble_challenger_area = None
                 mem.ble_challenger_since = None
+                mem.ble_challenger_deadline_at = None
                 mem.area_entered_at = now
             mem.area_id = chosen_area
             mem.last_area_id = chosen_area
