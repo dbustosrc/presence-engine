@@ -1,145 +1,39 @@
-# Domain contract v1
+# Domain contract v2 (Presence Engine 1.x)
 
-The core accepts normalized observations and emits immutable projections. It
-does not discover devices, subscribe to transports, operate actuators or choose
-notification recipients.
+> **Status:** Active (`CONTRACT_VERSION = 2`, implemented in `1.0.0` through `1.1.4`).
+> **Historical note:** The previous `v0.5.x` interval/confidence projection contract (`contract v1`) is retired. Consumers must **not** expect removed `v0.5.x` attributes (`revision`, `snapshot_id`, `location_status`, `location_confidence`, `classification`, `presences`, `display_presences`) or retired `device_tracker.indoor_*` entities.
 
-## Observation
+Presence Engine has a single responsibility: normalize heterogeneous home/indoor presence sensors and publish **decided, binary, non-duplicated presence facts** for Home Assistant consumers. Uncertainty and scoring remain strictly internal.
 
-An observation has four independent clocks:
+## Clean Architecture Layers
 
-- `detected_at`: when the physical event began or was first observed;
-- claim-specific `observed_at`: when identity, location, count or image became
-  true or was measured;
-- `received_at`: when the envelope reached the engine;
-- resolver `evaluated_at`: when a snapshot was computed.
+Dependencies point strictly inward (`Domain ← Application ← Adapters ← Infrastructure`), enforced by AST tests in `tests/test_architecture_boundaries.py`:
 
-An adapter identifies its source and may provide target, dependency and
-coverage groups. These identifiers have different meanings:
+1. **Domain (`domain/`):** Immutable models (`NormalizedSignal`, `PhysicalAreaState`, `PersonDecision`, `AreaDecision`, `DetectionEvent`, `HomeSnapshot`, `Topology`), `EnginePolicies`, and ports. Zero Home Assistant dependencies.
+2. **Application (`application/`):** `PresenceEngineUseCase` orchestrating 4 deterministic stages:
+   - **Stage 1 — `SignalStabilizer`:** TTL expiration, `12 s` Bermuda `unknown` debounce, and `15 s` source-health dropout debounce.
+   - **Stage 2 — `PhysicalOccupancyResolver`:** Binary physical occupancy and integer body/pet counts computed solely from radars and cameras.
+   - **Stage 3 — `IdentityLocationResolver`:** Decoupled binary `home`/`away` state machine and strict-hierarchy room assignment (`Face > Physical > BLE > Wi-Fi fallback > HomeScope`).
+   - **Stage 4 — `OccupancyReconciler`:** 1:1 reconciliation of known people against physical bodies into exact integer counts per area and whole home.
+3. **Adapters (`adapters/`):** Sensor-family adapters (`AdapterFactory`), `config_loader`, and revision-memoized `SnapshotPresenter`.
+4. **Infrastructure (`infrastructure/` + HA platforms):** `HaPresenceRuntime` (`200 ms` burst coalescing, event-driven one-shot deadline timer, zero periodic polling), compact `.storage` repository (schema v2), structured JSON logging, and graphical ConfigFlow/OptionsFlow.
 
-- `target_id` joins updates known to describe the same native target;
-- `dependency_group` prevents adding an event and an aggregate derived from the
-  same producer;
-- `coverage_group` records sensors whose fields of view overlap and therefore
-  cannot safely be summed.
+## Core Semantic Invariants
 
-Each mutable dimension has an independent `RevisionStamp`. An update carrying
-explicit stamps changes only those dimensions. An update without stamps is a
-convenience full envelope for non-empty claims; it cannot erase omitted claims.
-Erasing a claim requires `None` plus a newer explicit revision.
-
-## DetectionResult
-
-A detection is keyed by the external event identity and can be enriched without
-changing `detected_at`. Identity and spatial observation times stay separate.
-Its monotonically increasing revision lets a consumer distinguish an exact
-duplicate from a useful refinement of the same event.
-
-The projection also carries the identity method and score, contributing source
-IDs, and the image belonging to that detection when one exists. The image keeps
-its own observation time and area; consumers must not treat either as the
-current location of an identified person. Supported opaque image references are
-projected to a browser-ready authenticated URL so presentation code does not
-depend on a camera integration's storage convention. When the origin provides
-an event clip, the same image metadata carries its browser-ready clip URL.
-
-Media metadata includes `snapshot_status` and `clip_status`: `temporary` is a
-snapshot reference served during tracking, `pending` is an unfinished clip,
-`retained` means the source reported retention at the end, `unavailable` means
-the source explicitly reported no retained medium, and `unknown` means the
-source (or an older stored record) supplied no usable flag. A reference is not
-an HTTP availability check; retained media can later expire or become unreachable.
-Snapshot URLs remain usable as temporary previews while tracking. Unavailable
-URLs and pending clip URLs are omitted, but the opaque reference is retained.
-
-`source_diagnostics`, keyed by source ID, preserves the native Frigate facts
-`has_snapshot`, `has_clip`, `position_changes` and `false_positive` when supplied
-with valid types. Missing or malformed optional facts remain unknown, not false.
-These facts do not gate detections or change identity, class, location or counts.
-Their independent revision and media revision can advance with an unchanged
-frame timestamp; a final event's facts survive late recognition and recovery.
-The existing bounded evidence store also supplies them to downloaded diagnostics;
-no image bytes, raw MQTT archive, polling or additional storage is introduced.
-
-A temporary preview does not replace an existing identity's historical photo.
-At finalization, a retained snapshot can update that photo; an explicitly absent
-snapshot removes only a preview of that same event, never a previous photo.
-
-## PresenceSnapshot
-
-A snapshot is a current, deterministic projection of active observations plus
-an explicitly supplied previous snapshot. It keeps devices outside the human
-presence collection. A linked device identifies an association, not proof that
-its owner occupies the same room.
-
-The [evidence policy](evidence-policy.md) permits weak owner-proximity estimates
-and home-presence inference without requiring a body anchor. They are explicitly
-inferred, not physical room measurements or additional confirmed bodies.
-Auxiliary area activity has no individual identity or implied body count.
-AP fallback is implemented in 0.5.30 using `wifi_ap_proximity`/`wifi_connection`,
-quality `low` and status `possible`; no new serialized fields or confidence
-enum values. From 0.5.32, `area_activity` separately projects light/media context
-with low/context-only confidence, clocks and dependency provenance. It never
-creates identities, species, detections, physical occupancy or counts. Stronger
-confidence combinations remain separate acceptance work.
-
-GPS `GeographicPosition` belongs only to DEVICE observations/states. Coordinates
-are finite degrees in latitude/longitude ranges, accuracy is metres (zero is
-unspecified, not perfect precision), with original aware clocks and native zone.
-GPS `home` permits only a low possible owner/home estimate, not a room or a
-minimum confirmed body. Away/named-zone coordinates remain device facts and do
-not move or erase an identified body. Measurement expiry is fixed to the GPS
-clock, not arrival/restart time; metadata-only updates cannot renew a fix.
-Diagnostics redact coordinate values and report source freshness/accuracy.
-From 0.5.33, geographic confidence is separate from personal/room confidence:
-reported error bands default to 50/200 metres, configurable; provider-clock
-exterior fixes may be high/medium, HA-clock fixes at most medium, home low,
-zero precision unknown. This grades the fix at its original clock, not the
-owner's current location. Expired diagnostics are unknown; changing bands
-rejects an incompatible saved fix and reparses the live HA baseline without
-renewing measurement time. Missing
-position fields withdraw only device support, never prove a bodily exit.
-
-Counts are closed intervals. Exact values use the same minimum and maximum;
-uncertain correlation preserves the wider interval rather than inventing or
-hiding a person. Person, animal and unknown-living hypotheses are never merged
-solely because their time and area match.
-
-`unavailable_source_ids` lists the configured sources responsible for
-`coverage_degraded`. An unavailable source never means that its target is away
-or that the covered area is empty.
-
-Camera evidence may be guarded by exact availability entities. While a camera
-is unavailable, its active evidence is removed and subsequent visual events
-are ignored. Recovery permits only newly received evidence; stale events are
-not replayed as current. Other cameras and non-visual sources remain usable.
-
-Known native classification is preserved separately from the broad target
-kind. Identity and location metadata retain their own quality, observation
-time, method and source identifiers; consumers do not infer one dimension
-from the other.
-
-## Public projections
-
-Public entities are deterministic views of one `PresenceSnapshot`
-revision. The general sensor, coverage sensor, identity tracker and identity
-record therefore expose the same snapshot identifier and revision. A missing
-identity hypothesis produces an unknown tracker state, never an invented
-`not_home` state. Image metadata is retained independently from current
-location. Presence items expose identity method/time and a browser-ready image
-URL so presentation consumers do not reconstruct either dimension from source
-entities.
-
-## Geometry
-
-Current object zones take precedence over a PTZ profile. Entered/accumulated
-zones never represent current location. While moving, or when telemetry is
-invalid, only the camera scope is emitted. A profile can resolve an area only
-after an adapter confirms that the physical camera reached that profile.
-
-## Determinism
-
-The resolver receives all inputs, configuration, previous state and clock as
-arguments. Equal inputs produce equal results regardless of input order. No
-module imports Home Assistant, MQTT, network clients or installation-specific
-identifiers.
+1. **Decided public output:** Public entities expose binary occupancy (`on`/`off`), exact integer counts, and a single decided state per known person (`<area_id>`, `home`, or `away`).
+2. **Strict hierarchy and zero duplication:**
+   - Tier 1 (`FACE`): Frigate face recognition, correlated by `event_id` against `frigate/events` (`frame_time`/`start_time`) so late-arriving recognition results never rewind a newer room confirmation (`v1.1.2`), and physically invalidated when the face room empties and the person relocates (`v1.1.1`).
+   - Tier 2 (`PHYSICAL`): mmWave radars and cameras. Confirm BLE, veto empty radar-monitored rooms, protect an active radar-occupied room against brief uncorroborated BLE blips (`v1.1.1`/`v1.1.3`), and preserve body occupancy when a phone is powered off (`v1.0.1`).
+   - Tier 3 (`BLE`): Bermuda area and distance signals with `12 s` `unknown` debounce.
+   - Tier 4 (`WIFI`): Strictly fallback when no Face, Physical, or BLE evidence exists; never overrides or duplicates BLE.
+   - Tier 5 (`HOME_SCOPE`): `person.*` and GPS trackers with causal departure freshness (`expires_after_seconds`, `departed_at`) so frozen pre-departure GPS fixes do not resurrect `home` (`v1.0.1`).
+3. **Virtual hold and unmonitored rooms:**
+   - Physically monitored rooms (`radar_monitored_areas ∪ camera_monitored_areas`) hold their last confirmed room for `virtual_hold_ttl_s` (`180 s`).
+   - Truly unmonitored rooms (no radar and no camera, e.g. bedrooms) retain `is_virtual_hold = true` and `last_area_id` when a phone disconnects without an explicit GPS `not_home`, avoiding false drops to `home` or `away` (`v1.1.4`).
+   - Any valid relocation immediately clears `virtual_hold` (`0 s`).
+4. **Detection events (`DetectionEvent`):**
+   - Semantic transitions emit `person_arrived_home`, `person_moved_area`, or `person_left_home` on both the HA `event` entity and the `presence_engine_result` bus event with: `detection_id`, `occurred_at`, `event_type`, `person_id`, `area_id`, `floor_id`, `previous_area_id`, `source_tier`.
+   - Consumers requiring event chronology must use event `occurred_at` (or camera/Frigate detection clocks), not `last_confirmed_at` (which represents latest confirmation clock, not transition/arrival time).
+5. **Recorder & storage efficiency:**
+   - Per-person and per-area entities intentionally omit global `revision` and `snapshot_id` attributes and suppress no-op HA state writes, producing zero Recorder rows for unchanged/absent entities.
+   - `.storage` stores only compact semantic continuity (`revision` + per-person memory including `last_area_id`), not raw telemetry series.
