@@ -25,14 +25,19 @@ class PhysicalOccupancyResolver:
     ) -> dict[str, PhysicalAreaState]:
         """Aggregate radar and camera physical signals into per-area occupancy."""
         radar_counts: dict[str, int] = {}
+        radar_reported_areas: set[str] = set()
         cam_person_counts: dict[str, int] = {}
         pet_counts: dict[str, int] = {}
         sources_by_area: dict[str, set[str]] = {}
 
         for sig in signals:
-            if sig.tier != SignalTier.PHYSICAL or not sig.is_active or not sig.area_id:
+            if sig.tier != SignalTier.PHYSICAL or not sig.area_id:
                 continue
             if sig.area_id not in self._topology.areas:
+                continue
+            if sig.kind == EvidenceKind.RADAR_PRESENCE:
+                radar_reported_areas.add(sig.area_id)
+            if not sig.is_active:
                 continue
             self._accumulate_signal(
                 sig, radar_counts, cam_person_counts, pet_counts, sources_by_area
@@ -57,6 +62,7 @@ class PhysicalOccupancyResolver:
                 pet_count=pet_n,
                 last_active_at=self._last_active.get(area_id),
                 active_sources=tuple(sorted(sources_by_area.get(area_id, set()))),
+                radar_reported=(area_id in radar_reported_areas),
             )
         return result
 

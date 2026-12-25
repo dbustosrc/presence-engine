@@ -118,6 +118,7 @@ class PhysicalAreaState:
     pet_count: int
     last_active_at: float | None
     active_sources: tuple[str, ...]
+    radar_reported: bool = False
 
 
 @dataclass(frozen=True, slots=True)

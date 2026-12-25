@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+try:
+    from homeassistant.core import callback
+except ImportError:  # pragma: no cover - local stdlib unit tests without HA
+
+    def callback(func: Any) -> Any:
+        return func
+
 from ..domain.ports import LoggerPort
 
 
@@ -54,5 +61,6 @@ class HaStateStoreRepository:
         except Exception as exc:  # noqa: BLE001
             self._logger.error("log.storage.save_failed", "storage", exc)
 
+    @callback
     def _provide_payload(self) -> dict[str, Any]:
         return self._pending_payload or {}

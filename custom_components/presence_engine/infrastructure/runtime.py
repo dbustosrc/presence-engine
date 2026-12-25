@@ -6,6 +6,13 @@ import json
 import time
 from typing import Any, Callable
 
+try:
+    from homeassistant.core import callback
+except ImportError:  # pragma: no cover - local stdlib unit tests without HA
+
+    def callback(func: Any) -> Any:
+        return func
+
 from ..adapters.config_loader import (
     LoadedConfiguration,
     build_default_adapter_factory,
@@ -210,6 +217,7 @@ class HaPresenceRuntime:
         unsub = self._hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
         self._unsubs.append(unsub)
 
+    @callback
     def _on_state_change(self, event: Any) -> None:
         data = event.data or {}
         eid = data.get("entity_id")
@@ -239,6 +247,7 @@ class HaPresenceRuntime:
         if parsed:
             self._enqueue_signals(parsed)
 
+    @callback
     def _on_mqtt_message(self, msg: Any) -> None:
         topic = getattr(msg, "topic", "")
         raw_payload = getattr(msg, "payload", "")
@@ -279,6 +288,7 @@ class HaPresenceRuntime:
             self._flush_coalesced_batch,
         )
 
+    @callback
     def _flush_coalesced_batch(self) -> None:
         self._coalesce_handle = None
         batch = self._pending_signals
@@ -300,6 +310,7 @@ class HaPresenceRuntime:
         delay = max(0.05, deadline - now + 0.05)
         self._deadline_handle = self._hass.loop.call_later(delay, self._on_deadline)
 
+    @callback
     def _on_deadline(self) -> None:
         self._deadline_handle = None
         now = time.time()

@@ -19,6 +19,7 @@ from ...domain.policies import EnginePolicies
 
 _FACE_MIN_LOCK_S = 5.0
 _DUAL_PHYSICAL_DWELL_S = 8.0
+_PURE_BLE_SWITCH_DWELL_S = 3.0
 
 
 @dataclass
@@ -223,7 +224,13 @@ class IdentityLocationResolver:
             mem.departed_at = None
             return True
 
-        has_explicit_away = any(
+        # Require HOME_SCOPE consensus before shortening away_grace_ttl_s so one dead/stale
+        # secondary GPS tracker cannot trigger an early away while person.* or primary GPS is home.
+        has_any_home_scope_active = any(
+            s.is_active and s.kind in (EvidenceKind.PERSON_HOME, EvidenceKind.GPS_HOME)
+            for s in person_signals
+        )
+        has_explicit_away = (not has_any_home_scope_active) and any(
             (not s.is_active) and s.kind in (EvidenceKind.PERSON_HOME, EvidenceKind.GPS_HOME)
             for s in person_signals
         )
@@ -348,8 +355,14 @@ class IdentityLocationResolver:
         )
         if not has_ble and not scores and can_use_wifi:
             wifi_sigs = [
-                s for s in person_signals
-                if s.is_active and s.kind == EvidenceKind.WIFI_AP and s.area_id in self._topology.areas
+                s
+                for s in person_signals
+                if (
+                    s.is_active
+                    and s.kind == EvidenceKind.WIFI_AP
+                    and s.area_id in self._topology.areas
+                    and not self._is_radar_confirmed_empty(s.area_id, physical)
+                )
             ]
             if wifi_sigs:
                 latest_wifi = max(wifi_sigs, key=lambda s: s.observed_at)
@@ -456,11 +469,6 @@ class IdentityLocationResolver:
         cur_phys_active = self._is_physically_confirmed(cur_area, physical)
         ble_area = ble_area_sig.area_id if ble_area_sig is not None else None
         cur_is_unmonitored = cur_area not in self._topology.radar_monitored_areas
-        already_rejected_challenger = (
-            ble_area is not None
-            and mem.ble_challenger_area == ble_area
-            and mem.ble_challenger_since is not None
-        )
         ble_target_phys_active = (
             ble_area is not None
             and ble_area != cur_area
@@ -472,17 +480,29 @@ class IdentityLocationResolver:
             and ble_area != cur_area
             and ble_area in self._topology.radar_monitored_areas
             and not ble_target_phys_active
-            and (cur_is_unmonitored or already_rejected_challenger)
+            and (cur_is_unmonitored or self._is_radar_confirmed_empty(ble_area, physical))
+        )
+        pure_ble_unconfirmed_switch = (
+            not mem.is_virtual_hold
+            and not cur_phys_active
+            and not ble_target_phys_active
+            and ble_area is not None
+            and ble_area != cur_area
         )
 
-        if not cur_phys_active and not ble_target_empty_radar:
+        if not cur_phys_active and not ble_target_empty_radar and not pure_ble_unconfirmed_switch:
             mem.ble_challenger_area = None
             mem.ble_challenger_since = None
             mem.ble_challenger_deadline_at = None
             return
 
         dual_physical = cur_phys_active and ble_target_phys_active
-        dwell_s = _DUAL_PHYSICAL_DWELL_S if dual_physical else self._policies.ble_unknown_debounce_s
+        if dual_physical:
+            dwell_s = _DUAL_PHYSICAL_DWELL_S
+        elif cur_phys_active or ble_target_empty_radar:
+            dwell_s = self._policies.ble_unknown_debounce_s
+        else:
+            dwell_s = _PURE_BLE_SWITCH_DWELL_S
 
         if ble_area is not None and ble_area != cur_area:
             if mem.ble_challenger_area != ble_area:
@@ -506,7 +526,10 @@ class IdentityLocationResolver:
         )
         if scores.get(cur_area, 0.0) < target_score:
             scores[cur_area] = target_score
-            tiers[cur_area] = "physical_hold"
+            if cur_phys_active:
+                tiers[cur_area] = "physical_hold"
+            else:
+                tiers[cur_area] = mem.source_tier if mem.source_tier != "none" else "ble"
 
     def _can_hold_current_room(self, mem: _PersonMemory, now: float) -> bool:
         """Return whether the current room is still protected by virtual or unmonitored hold."""
@@ -526,6 +549,15 @@ class IdentityLocationResolver:
         if area_id in self._topology.radar_monitored_areas:
             return phys.radar_occupied
         return phys.is_occupied
+
+    def _is_radar_confirmed_empty(
+        self, area_id: str | None, physical: dict[str, PhysicalAreaState]
+    ) -> bool:
+        """Return whether a radar-monitored area has actively reported no occupancy."""
+        if not area_id or area_id not in self._topology.radar_monitored_areas:
+            return False
+        phys = physical.get(area_id)
+        return phys is not None and phys.radar_reported and not phys.radar_occupied
 
     def _apply_physical_fusion(
         self,

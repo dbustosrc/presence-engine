@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "presence_engine"
 PLATFORMS = ("sensor", "binary_sensor", "event")
-INTEGRATION_VERSION = "1.1.5"
+INTEGRATION_VERSION = "1.1.6"
 
 CONF_CONFIGURATION = "configuration"
 CONF_COMPARISON_MODE = "comparison_mode"

@@ -531,9 +531,11 @@ class PipelineCoreTests(unittest.TestCase):
             ],
             103.0,
         )
+        # Pure-BLE move without target radar settles after 3s anti-blip dwell (t=106).
+        self.engine.evaluate(106.5)
         self.assertEqual(self.engine.snapshot.people["david"].state, "living_room")
 
-        # Late face recognition from kitchen arrives at t=105, but its detection time was t=101 (< 103).
+        # Late face recognition from kitchen arrives at t=107, but its detection time was t=101 (< 106.5).
         late_face = self.engine.ingest_and_evaluate(
             [
                 _sig(
@@ -545,10 +547,10 @@ class PipelineCoreTests(unittest.TestCase):
                     confidence=0.97,
                     now=101.0,
                     expires_at=146.0,
-                    metadata={"event_id": "100.0-abc", "recognized_at": 105.0, "track_ended": True},
+                    metadata={"event_id": "100.0-abc", "recognized_at": 107.0, "track_ended": True},
                 )
             ],
-            105.0,
+            107.0,
         )
         # Must NOT overwrite living_room with kitchen!
         self.assertEqual(late_face.snapshot.people["david"].state, "living_room")
@@ -579,11 +581,14 @@ class PipelineCoreTests(unittest.TestCase):
         )
         self.assertEqual(exited.snapshot.people["david"].state, "living_room")
 
-        # Moving to unmonitored hallway switches immediately with zero delay.
-        hall = self.engine.ingest_and_evaluate(
+        # Moving to unmonitored hallway without camera holds 3s anti-blip dwell, then switches
+        # well before the 12s empty-radar guard (and switches in 0s if camera activates).
+        self.engine.ingest_and_evaluate(
             [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="hallway", person="david", now=107.0)],
             107.0,
         )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "living_room")
+        hall = self.engine.evaluate(110.5)
         self.assertEqual(hall.snapshot.people["david"].state, "hallway")
 
     def test_wifi_fallback_does_not_displace_master_bedroom_during_ble_sleep(self) -> None:
@@ -641,6 +646,117 @@ class PipelineCoreTests(unittest.TestCase):
             121.0,
         )
         self.assertEqual(instant.snapshot.people["david"].state, "kitchen")
+
+    def test_dead_secondary_gps_does_not_shorten_away_grace_when_person_is_home(self) -> None:
+        # Reproduce 2026-12-25 garage arrival: primary GPS + person.* report home, while a stale
+        # secondary Google Maps tracker reports not_home. A 24s BLE gap must use 90s away_grace,
+        # never collapsing to the 12s explicit-away debounce.
+        self.engine.ingest_and_evaluate(
+            [
+                _sig(
+                    "gps:pixel",
+                    SignalTier.HOME_SCOPE,
+                    EvidenceKind.GPS_HOME,
+                    active=True,
+                    person="david",
+                    now=90.0,
+                    expires_at=990.0,
+                    metadata={"entity_id": "device_tracker.pixel_10_pro_2"},
+                ),
+                _sig(
+                    "gps:gmaps",
+                    SignalTier.HOME_SCOPE,
+                    EvidenceKind.GPS_HOME,
+                    active=False,
+                    person="david",
+                    now=90.0,
+                    metadata={"entity_id": "device_tracker.google_maps_david"},
+                ),
+                _sig(
+                    "person:david",
+                    SignalTier.HOME_SCOPE,
+                    EvidenceKind.PERSON_HOME,
+                    active=True,
+                    person="david",
+                    now=90.0,
+                    metadata={"tracker_source": "device_tracker.pixel_10_pro_2"},
+                ),
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="kitchen", person="david", now=100.0),
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="kitchen", count=0, now=100.0),
+            ],
+            100.0,
+        )
+        # BLE drops for 24 seconds (105 -> 129) while crossing garage into the house.
+        self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, active=False, area=None, person="david", now=105.0)],
+            105.0,
+        )
+        # At t=125 (20s elapsed, > 12s debounce but < 90s away_grace): MUST remain HOME!
+        mid_gap = self.engine.evaluate(125.0)
+        self.assertTrue(mid_gap.snapshot.people["david"].is_home)
+        self.assertNotEqual(mid_gap.snapshot.people["david"].state, "away")
+
+        # After 90s away_grace without indoor signal, real departure still goes away cleanly.
+        after_grace = self.engine.evaluate(200.0)
+        self.assertEqual(after_grace.snapshot.people["david"].state, "away")
+
+    def test_pure_ble_1s_blip_and_empty_radar_garage_flips_are_suppressed(self) -> None:
+        # Scenario A: Sitting still in office (radar briefly off) -> 1s BLE blip to hallway -> back.
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=100.0),
+                _sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="office", count=0, now=100.0),
+            ],
+            100.0,
+        )
+        blip = self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="hallway", person="david", now=110.0)],
+            110.0,
+        )
+        self.assertEqual(blip.snapshot.people["david"].state, "office")
+        self.assertFalse(blip.semantic_changed)
+
+        back = self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=111.0)],
+            111.0,
+        )
+        self.assertEqual(back.snapshot.people["david"].state, "office")
+        self.assertFalse(back.semantic_changed)
+
+        # Scenario B: Rapid kitchen <-> living_room flips while both radars are confirmed empty.
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="kitchen", count=0, now=200.0),
+                _sig("radar:living", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="living_room", count=0, now=200.0),
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="kitchen", person="david", now=200.0),
+            ],
+            200.0,
+        )
+        self.engine.evaluate(213.0)
+        self.assertEqual(self.engine.snapshot.people["david"].state, "kitchen")
+
+        # 5-second flip to empty living_room stays locked in kitchen with zero semantic writes.
+        flip = self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="living_room", person="david", now=220.0)],
+            220.0,
+        )
+        self.assertEqual(flip.snapshot.people["david"].state, "kitchen")
+        self.assertFalse(flip.semantic_changed)
+        self.assertEqual(self.engine.evaluate(225.0).snapshot.people["david"].state, "kitchen")
+
+    def test_wifi_fallback_does_not_assign_confirmed_empty_radar_room(self) -> None:
+        # Wi-Fi AP reports office, but office radar actively reports empty (0) and no BLE/face exists.
+        res = self.engine.ingest_and_evaluate(
+            [
+                _sig("wifi:nelly", SignalTier.WIFI, EvidenceKind.WIFI_AP, area="office", person="nelly", now=100.0),
+                _sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="office", count=0, now=100.0),
+            ],
+            100.0,
+        )
+        self.assertTrue(res.snapshot.people["nelly"].is_home)
+        self.assertEqual(res.snapshot.people["nelly"].state, "home")
+        self.assertEqual(res.snapshot.people["nelly"].decision_reason, "home_no_area")
+        self.assertEqual(res.snapshot.areas["office"].occupants, ())
 
 
 if __name__ == "__main__":

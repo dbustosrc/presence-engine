@@ -1,5 +1,12 @@
 # Historial de cambios
 
+## 1.1.6 — Seguridad de event-loop (`@callback`), consenso GPS/away, anti-rebote BLE simétrico y veto radar para Wi-Fi
+
+- **Seguridad del bucle de eventos de Home Assistant (`@callback`):** decorados `_on_state_change`, `_on_mqtt_message`, `_flush_coalesced_batch` y `_on_deadline` en `HaPresenceRuntime` (y `_provide_payload` en `HaStateStoreRepository`) con `@callback` para que `HassJob` los clasifique como `Callback` en el hilo principal del event-loop y nunca los despache a un hilo Executor al programar `loop.call_later`. Incluye prueba de regresión nativa con `HassJobType.Callback` y depuración de asyncio en Docker HA.
+- **Consenso `HOME_SCOPE` para salida rápida (`has_explicit_away`):** un tracker GPS secundario inactivo o obsoleto (`not_home`) ya no recorta `away_grace_ttl_s` (`90 s`) a `ble_unknown_debounce_s` (`12 s`) mientras `person.*` u otro GPS configurado siga reportando `home`, eliminando caídas breves a `away` en transiciones sin señal BLE (p. ej. llegada por garaje).
+- **Anti-rebote BLE simétrico (`3 s`) y guardia de radar confirmado vacío:** las transiciones puras por BLE sin respaldo físico en origen ni destino exigen `3 s` continuos (y `12 s` si el cuarto destino tiene radar confirmado vacío), preservando el `source_tier` original para evitar escrituras espurias en el Recorder; cualquier activación de radar, cámara, rostro o borrado de `virtual_hold` sigue respondiendo en `0 s`.
+- **Veto de radar vacío en respaldo Wi-Fi (Tier 4):** `PhysicalAreaState.radar_reported` distingue habitaciones con radar reportando vacío activo de áreas sin telemetría radar; el respaldo Wi-Fi ya no asigna a una persona a un cuarto con radar confirmado vacío, reportando `home` con honestidad.
+
 ## 1.1.5 — Prioridad de retención sobre Wi-Fi AP estático y estabilidad ante doble radar activo
 
 - **Protección de habitaciones confirmadas frente a Wi-Fi AP de respaldo:** `IdentityLocationResolver` ya no permite que un AP Wi-Fi (Tier 4, p. ej. `Hallway`) desplace una habitación confirmada por BLE/físico (`master_bedroom`, `guest_bedroom` o cualquier cuarto dentro de `virtual_hold`) cuando BLE hace una pausa > `12 s`. Wi-Fi sigue operando al 100 % para personas sin BLE o sin habitación confirmada previa.
