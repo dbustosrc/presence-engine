@@ -648,9 +648,8 @@ class PipelineCoreTests(unittest.TestCase):
         self.assertEqual(instant.snapshot.people["david"].state, "kitchen")
 
     def test_dead_secondary_gps_does_not_shorten_away_grace_when_person_is_home(self) -> None:
-        # Reproduce 2026-12-25 garage arrival: primary GPS + person.* report home, while a stale
-        # secondary Google Maps tracker reports not_home. A 24s BLE gap must use 90s away_grace,
-        # never collapsing to the 12s explicit-away debounce.
+        # Primary GPS + person.* report home while a stale secondary GPS tracker reports not_home.
+        # A brief BLE gap must use full away_grace_ttl_s instead of the 12s explicit-away debounce.
         self.engine.ingest_and_evaluate(
             [
                 _sig(
@@ -759,8 +758,8 @@ class PipelineCoreTests(unittest.TestCase):
         self.assertEqual(res.snapshot.areas["office"].occupants, ())
 
     def test_abandoned_phone_in_empty_radar_room_never_expires_kitchen_hold_with_visitor_or_pet(self) -> None:
-        # Reproduce Dec 26 13:48-14:06 & 20:50-20:55: phone left on desk in Office (radar off),
-        # David moves downstairs to Kitchen (radar on).
+        # Device left in a radar-confirmed-empty room while the person is physically confirmed
+        # in another room must not expire physical_hold after 12s.
         self.engine.ingest_and_evaluate(
             [
                 _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=100.0),
@@ -804,8 +803,8 @@ class PipelineCoreTests(unittest.TestCase):
         self.assertEqual(ret.snapshot.people["david"].state, "office")
 
     def test_person_camera_holds_current_room_across_radar_blind_spot(self) -> None:
-        # Reproduce 20:51:09-20:51:19: kitchen radar drops to 0 in blind spot, but person camera
-        # still sees David in kitchen while phone sits in radar-empty Office.
+        # Person-camera occupancy sustains physical_hold across a brief radar blind spot while
+        # BLE points to a radar-confirmed-empty room.
         self.engine.ingest_and_evaluate(
             [
                 _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=100.0),
@@ -825,8 +824,8 @@ class PipelineCoreTests(unittest.TestCase):
         self.assertEqual(self.engine.evaluate(125.0).snapshot.people["david"].state, "kitchen")
 
     def test_restored_virtual_hold_does_not_flicker_into_confirmed_empty_radar_room(self) -> None:
-        # Reproduce 20:55:37 restart restore: David restored in kitchen (virtual_hold), Office
-        # radar reports off, BLE Office arrives 0.5s before kitchen radar comes online.
+        # Restored virtual_hold must not flicker into a radar-confirmed-empty room before
+        # physical occupancy signals finish seeding after restart.
         self.engine.ingest_and_evaluate(
             [
                 _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="kitchen", count=1, now=100.0),
@@ -860,8 +859,8 @@ class PipelineCoreTests(unittest.TestCase):
         self.assertFalse(res2.snapshot.people["david"].is_virtual_hold)
 
     def test_adjacent_yield_after_12s_does_not_snap_back_in_1s_loop(self) -> None:
-        # Reproduce Dec 25 02:45:19 -> 02:45:21: office (radar ON) yields to adjacent hallway
-        # after 12s of steady BLE -> must STAY in hallway instead of snapping back 1s later.
+        # After a radar-occupied room yields to an adjacent area following 12s of steady BLE,
+        # subsequent ticks must not immediately pull the person back into the yielded room.
         self.engine.ingest_and_evaluate(
             [
                 _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=100.0),
