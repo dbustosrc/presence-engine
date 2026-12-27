@@ -758,6 +758,138 @@ class PipelineCoreTests(unittest.TestCase):
         self.assertEqual(res.snapshot.people["nelly"].decision_reason, "home_no_area")
         self.assertEqual(res.snapshot.areas["office"].occupants, ())
 
+    def test_abandoned_phone_in_empty_radar_room_never_expires_kitchen_hold_with_visitor_or_pet(self) -> None:
+        # Reproduce Dec 26 13:48-14:06 & 20:50-20:55: phone left on desk in Office (radar off),
+        # David moves downstairs to Kitchen (radar on).
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=100.0),
+                _sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="office", count=0, now=100.0),
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="kitchen", count=1, now=100.0),
+            ],
+            100.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "kitchen")
+
+        # 30s later (> 12s debounce), visitor passes Hallway (adjacent to empty Office) AND
+        # dog triggers dining_room radar -> David MUST stay solidly in kitchen (count=3, no teleport!).
+        vis = self.engine.ingest_and_evaluate(
+            [
+                _sig("cam:hallway", SignalTier.PHYSICAL, EvidenceKind.CAMERA_PERSON, active=True, area="hallway", count=1, now=130.0),
+                _sig("radar:dining", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="dining_room", count=1, now=130.0),
+            ],
+            130.0,
+        )
+        self.assertEqual(vis.snapshot.people["david"].state, "kitchen")
+        self.assertEqual(vis.snapshot.areas["kitchen"].occupants, ("david",))
+        self.assertEqual(vis.snapshot.areas["hallway"].unidentified_count, 1)
+
+        # Brief 3s kitchen radar dropout starts a FRESH 12s empty-radar guard (not 0.2s instant jump!).
+        blink = self.engine.ingest_and_evaluate(
+            [
+                _sig("cam:hallway", SignalTier.PHYSICAL, EvidenceKind.CAMERA_PERSON, active=False, area="hallway", count=0, now=140.0),
+                _sig("radar:dining", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="dining_room", count=0, now=140.0),
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="kitchen", count=0, now=140.0),
+            ],
+            140.0,
+        )
+        self.assertEqual(blink.snapshot.people["david"].state, "kitchen")
+        self.assertEqual(self.engine.evaluate(145.0).snapshot.people["david"].state, "kitchen")
+
+        # Returning physically to Office (office radar turns ON) immediately restores David to office!
+        ret = self.engine.ingest_and_evaluate(
+            [_sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="office", count=1, now=147.0)],
+            147.0,
+        )
+        self.assertEqual(ret.snapshot.people["david"].state, "office")
+
+    def test_person_camera_holds_current_room_across_radar_blind_spot(self) -> None:
+        # Reproduce 20:51:09-20:51:19: kitchen radar drops to 0 in blind spot, but person camera
+        # still sees David in kitchen while phone sits in radar-empty Office.
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=100.0),
+                _sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="office", count=0, now=100.0),
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="kitchen", count=1, now=100.0),
+                _sig("cam:kitchen", SignalTier.PHYSICAL, EvidenceKind.CAMERA_PERSON, active=True, area="kitchen", count=1, now=100.0),
+            ],
+            100.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "kitchen")
+
+        # Radar drops to 0, camera person remains active for 25s -> stays kitchen throughout!
+        self.engine.ingest_and_evaluate(
+            [_sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="kitchen", count=0, now=105.0)],
+            105.0,
+        )
+        self.assertEqual(self.engine.evaluate(125.0).snapshot.people["david"].state, "kitchen")
+
+    def test_restored_virtual_hold_does_not_flicker_into_confirmed_empty_radar_room(self) -> None:
+        # Reproduce 20:55:37 restart restore: David restored in kitchen (virtual_hold), Office
+        # radar reports off, BLE Office arrives 0.5s before kitchen radar comes online.
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="kitchen", count=1, now=100.0),
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="kitchen", person="david", now=100.0),
+            ],
+            100.0,
+        )
+        dumped = self.engine.dump_state()
+        restored = PresenceEngineUseCase(self.topology, self.policies)
+        restored.restore_state(dumped)
+        self.assertEqual(restored.evaluate(110.0).snapshot.people["david"].state, "kitchen")
+        self.assertTrue(restored.snapshot.people["david"].is_virtual_hold)
+
+        # Office radar reports empty, then abandoned phone BLE Office arrives -> must NOT flicker to office!
+        res = restored.ingest_and_evaluate(
+            [
+                _sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=False, area="office", count=0, now=111.0),
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=111.5),
+            ],
+            111.5,
+        )
+        self.assertEqual(res.snapshot.people["david"].state, "kitchen")
+        self.assertTrue(res.snapshot.people["david"].is_virtual_hold)
+
+        # Kitchen radar loads 0.5s later -> clears virtual_hold cleanly in kitchen with zero office blip.
+        res2 = restored.ingest_and_evaluate(
+            [_sig("radar:kitchen", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="kitchen", count=1, now=112.0)],
+            112.0,
+        )
+        self.assertEqual(res2.snapshot.people["david"].state, "kitchen")
+        self.assertFalse(res2.snapshot.people["david"].is_virtual_hold)
+
+    def test_adjacent_yield_after_12s_does_not_snap_back_in_1s_loop(self) -> None:
+        # Reproduce Dec 25 02:45:19 -> 02:45:21: office (radar ON) yields to adjacent hallway
+        # after 12s of steady BLE -> must STAY in hallway instead of snapping back 1s later.
+        self.engine.ingest_and_evaluate(
+            [
+                _sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=100.0),
+                _sig("radar:office", SignalTier.PHYSICAL, EvidenceKind.RADAR_PRESENCE, active=True, area="office", count=1, now=100.0),
+            ],
+            100.0,
+        )
+        self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="hallway", person="david", now=110.0)],
+            110.0,
+        )
+        self.assertEqual(self.engine.snapshot.people["david"].state, "office")
+
+        # At 122.5 (> 12s): yields cleanly to hallway.
+        yielded = self.engine.evaluate(122.5)
+        self.assertEqual(yielded.snapshot.people["david"].state, "hallway")
+
+        # 1s and 5s later with office radar still ON and BLE still hallway -> NO snap-back!
+        self.assertEqual(self.engine.evaluate(123.5).snapshot.people["david"].state, "hallway")
+        self.assertEqual(self.engine.evaluate(128.0).snapshot.people["david"].state, "hallway")
+
+        # When BLE returns to office, cleanly returns to office via physical_ble!
+        back = self.engine.ingest_and_evaluate(
+            [_sig("ble:david", SignalTier.BLE, EvidenceKind.BERMUDA_AREA, area="office", person="david", now=130.0)],
+            130.0,
+        )
+        self.assertEqual(back.snapshot.people["david"].state, "office")
+
 
 if __name__ == "__main__":
     unittest.main()

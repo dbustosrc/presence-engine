@@ -39,6 +39,8 @@ class _PersonMemory:
     ble_challenger_area: str | None = None
     ble_challenger_since: float | None = None
     ble_challenger_deadline_at: float | None = None
+    ble_yielded_from_area: str | None = None
+    ble_yielded_to_area: str | None = None
     invalidated_face_at: float | None = None
     face_recheck_deadline_at: float | None = None
 
@@ -265,6 +267,8 @@ class IdentityLocationResolver:
         mem.ble_challenger_area = None
         mem.ble_challenger_since = None
         mem.ble_challenger_deadline_at = None
+        mem.ble_yielded_from_area = None
+        mem.ble_yielded_to_area = None
         mem.face_recheck_deadline_at = None
         return False
 
@@ -317,6 +321,8 @@ class IdentityLocationResolver:
             mem.ble_challenger_area = None
             mem.ble_challenger_since = None
             mem.ble_challenger_deadline_at = None
+            mem.ble_yielded_from_area = None
+            mem.ble_yielded_to_area = None
             scores[face_area] = face_score
             tiers[face_area] = "face"
             return scores, tiers
@@ -466,7 +472,7 @@ class IdentityLocationResolver:
             mem.ble_challenger_deadline_at = None
             return
 
-        cur_phys_active = self._is_physically_confirmed(cur_area, physical)
+        cur_phys_active = self._is_physically_occupied(cur_area, physical)
         ble_area = ble_area_sig.area_id if ble_area_sig is not None else None
         cur_is_unmonitored = cur_area not in self._topology.radar_monitored_areas
         ble_target_phys_active = (
@@ -474,13 +480,34 @@ class IdentityLocationResolver:
             and ble_area != cur_area
             and self._is_physically_confirmed(ble_area, physical)
         )
+        ble_target_confirmed_empty = (
+            ble_area is not None
+            and ble_area != cur_area
+            and self._is_radar_confirmed_empty(ble_area, physical)
+        )
+
+        # Abandoned-phone protection: while the person's current room is physically occupied
+        # (radar or person camera) and BLE only points to a radar-confirmed-empty room, hold
+        # the current room without expiring the 12s timer so visitors/pets cannot steal it.
+        if cur_phys_active and ble_target_confirmed_empty:
+            mem.ble_challenger_area = None
+            mem.ble_challenger_since = None
+            mem.ble_challenger_deadline_at = None
+            target_score = max(self._policies.physical_handoff_score, scores.get(ble_area, 0.0))
+            if scores.get(cur_area, 0.0) < target_score:
+                scores[cur_area] = target_score
+                tiers[cur_area] = "physical_hold"
+            return
+
         ble_target_empty_radar = (
-            not mem.is_virtual_hold
-            and ble_area is not None
+            ble_area is not None
             and ble_area != cur_area
             and ble_area in self._topology.radar_monitored_areas
             and not ble_target_phys_active
-            and (cur_is_unmonitored or self._is_radar_confirmed_empty(ble_area, physical))
+            and (
+                ble_target_confirmed_empty
+                or (not mem.is_virtual_hold and cur_is_unmonitored)
+            )
         )
         pure_ble_unconfirmed_switch = (
             not mem.is_virtual_hold
@@ -512,12 +539,34 @@ class IdentityLocationResolver:
             deadline = mem.ble_challenger_since + dwell_s
             if now >= deadline:
                 mem.ble_challenger_deadline_at = None
+                if cur_phys_active:
+                    mem.ble_yielded_from_area = cur_area
+                    mem.ble_yielded_to_area = ble_area
                 return
             mem.ble_challenger_deadline_at = deadline
         else:
             mem.ble_challenger_area = None
             mem.ble_challenger_since = None
             mem.ble_challenger_deadline_at = None
+
+        # During virtual_hold (e.g. startup restore), suppress an empty-radar BLE challenger
+        # without falsely re-confirming cur_area as non-virtual.
+        if mem.is_virtual_hold and ble_target_confirmed_empty and not cur_phys_active:
+            assert ble_area is not None
+            scores.pop(ble_area, None)
+            tiers.pop(ble_area, None)
+            return
+
+        # If cur_area is now empty and another room already has a physical handoff candidate,
+        # suppress only the blocked BLE challenger so the physical room wins cleanly.
+        if not cur_phys_active and any(
+            aid != cur_area and tiers.get(aid) in ("physical", "physical_ble")
+            for aid in scores
+        ):
+            if ble_area is not None and ble_area != cur_area:
+                scores.pop(ble_area, None)
+                tiers.pop(ble_area, None)
+            return
 
         target_score = (
             max(self._policies.physical_handoff_score, scores.get(ble_area, 0.0))
@@ -538,6 +587,13 @@ class IdentityLocationResolver:
         if not self._topology.is_physically_monitored(mem.area_id):
             return True
         return (now - mem.last_confirmed_at) <= self._policies.virtual_hold_ttl_s
+
+    def _is_physically_occupied(
+        self, area_id: str, physical: dict[str, PhysicalAreaState]
+    ) -> bool:
+        """Return whether an area has active radar or person-camera occupancy (never pets)."""
+        phys = physical.get(area_id)
+        return phys is not None and phys.is_occupied
 
     def _is_physically_confirmed(
         self, area_id: str, physical: dict[str, PhysicalAreaState]
@@ -575,6 +631,18 @@ class IdentityLocationResolver:
         ble_floor = self._topology.floor_of(ble_area_id)
         prev_area = mem.area_id
 
+        # Clear yield latch as soon as BLE moves away from the yielded destination or the
+        # yielded source room clears physically.
+        if mem.ble_yielded_from_area is not None:
+            src_phys = physical.get(mem.ble_yielded_from_area)
+            if (
+                ble_area_id != mem.ble_yielded_to_area
+                or src_phys is None
+                or not src_phys.is_occupied
+            ):
+                mem.ble_yielded_from_area = None
+                mem.ble_yielded_to_area = None
+
         # Boost physically confirmed candidates; veto radar-monitored empty rooms when another room is active.
         for area_id in list(scores.keys()):
             phys = physical.get(area_id)
@@ -593,6 +661,8 @@ class IdentityLocationResolver:
         # Resolve physical-only areas (e.g. Dining Room with no BLE proxy) & sub-second radar handoff.
         for area_id, phys in physical.items():
             if not phys.is_occupied:
+                continue
+            if area_id == mem.ble_yielded_from_area:
                 continue
             same_floor_as_ble = ble_floor is not None and phys.floor_id == ble_floor
             adj_to_ble = self._topology.are_adjacent(area_id, ble_area_id)

@@ -1,5 +1,12 @@
 # Historial de cambios
 
+## 1.1.7 — Blindaje de teléfono olvidado, sostén físico con cámara `person` y fin del bucle `12 s / 1 s`
+
+- **Blindaje de teléfono olvidado en cuarto con radar vacío:** mientras la habitación actual mantiene presencia física activa (radar o cámara `person`), un BLE que apunta a una habitación confirmada vacía por radar (`Office = off`) ya no vence el `physical_hold` tras `12 s` ni permite que visitantes en `Hallway` o mascotas en cuartos adyacentes arranquen la ubicación; al vaciarse momentáneamente el cuarto actual, la guardia `ble_target_empty_radar` (`12 s`) inicia limpia desde `0 s` y al regresar físicamente al cuarto del teléfono (`msr_office = on`) cede de inmediato.
+- **Sostén físico con cámara `person` (`_is_physically_occupied`):** cubre baches momentáneos de radar (p. ej. `MTR-1 Kitchen`) cuando la cámara de zona confirma `person` (nunca `pet`).
+- **Protección de `virtual_hold` frente a radar confirmado vacío:** tras un reinicio de Home Assistant, un `virtual_hold` restaurado no salta en `0.4 s` hacia una habitación cuyo radar ya reporta vacío mientras cargan las señales físicas.
+- **Eliminación del bucle `12 s / 1 s` (`ble_yielded_from_area`):** cuando una habitación con radar activo cede tras `12 s` de BLE sostenido en un área adyacente (p. ej. `office → hallway`), `_apply_physical_fusion` no revierte el cambio `1 s` después mientras el BLE permanezca estable en el área destino.
+
 ## 1.1.6 — Seguridad de event-loop (`@callback`), consenso GPS/away, anti-rebote BLE simétrico y veto radar para Wi-Fi
 
 - **Seguridad del bucle de eventos de Home Assistant (`@callback`):** decorados `_on_state_change`, `_on_mqtt_message`, `_flush_coalesced_batch` y `_on_deadline` en `HaPresenceRuntime` (y `_provide_payload` en `HaStateStoreRepository`) con `@callback` para que `HassJob` los clasifique como `Callback` en el hilo principal del event-loop y nunca los despache a un hilo Executor al programar `loop.call_later`. Incluye prueba de regresión nativa con `HassJobType.Callback` y depuración de asyncio en Docker HA.
